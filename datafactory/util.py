@@ -1,0 +1,141 @@
+"""Shared utilities: size parsing, hashing, time helpers."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import time
+from typing import Iterable
+
+_SIZE_UNITS = {
+    "b": 1,
+    "kb": 1000,
+    "mb": 1000**2,
+    "gb": 1000**3,
+    "tb": 1000**4,
+    "pb": 1000**5,
+    "kib": 1024,
+    "mib": 1024**2,
+    "gib": 1024**3,
+    "tib": 1024**4,
+    # binary aliases used colloquially
+    "k": 1024,
+    "m": 1024**2,
+    "g": 1024**3,
+    "t": 1024**4,
+}
+
+
+def parse_size(text: str | int | float) -> int:
+    """Parse a human size string ('10 GB', '500MB', '1.5GiB', 1024) into bytes."""
+    if isinstance(text, (int, float)):
+        if text < 0:
+            raise ValueError("size must be non-negative")
+        return int(text)
+    s = str(text).strip().lower().replace("_", "").replace(" ", "")
+    if not s:
+        raise ValueError("empty size string")
+    # split number and unit
+    i = 0
+    while i < len(s) and (s[i].isdigit() or s[i] == "."):
+        i += 1
+    num_s, unit = s[:i], s[i:] or "b"
+    if not num_s:
+        raise ValueError(f"cannot parse size: {text!r}")
+    if unit not in _SIZE_UNITS:
+        raise ValueError(f"unknown size unit {unit!r} in {text!r}")
+    value = float(num_s)
+    if math.isnan(value) or value < 0:
+        raise ValueError(f"invalid size: {text!r}")
+    return int(value * _SIZE_UNITS[unit])
+
+
+def human_size(n: int | float) -> str:
+    """Format bytes as a human readable string."""
+    n = float(n)
+    for unit, factor in (("PB", 1000**5), ("TB", 1000**4), ("GB", 1000**3),
+                         ("MB", 1000**2), ("KB", 1000)):
+        if abs(n) >= factor:
+            return f"{n / factor:.2f} {unit}"
+    return f"{int(n)} B"
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def iter_file_chunks(path: str, chunk_size: int = 1 << 20):
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            yield chunk
+
+
+def file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    for chunk in iter_file_chunks(path):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+class RateTracker:
+    """Weighted event tracker: units/second over a sliding window.
+
+    ``tick(n)`` records ``n`` units (bytes, records, …) at the current time;
+    ``rate`` returns units per second over the window — correct for both
+    byte throughput and item counts.
+    """
+
+    def __init__(self, window: float = 10.0):
+        self.window = window
+        self._events: list[tuple[float, float]] = []
+
+    def tick(self, n: float = 1) -> None:
+        t = time.monotonic()
+        self._events.append((t, float(n)))
+        cutoff = t - self.window
+        i = 0
+        while i < len(self._events) and self._events[i][0] < cutoff:
+            i += 1
+        if i:
+            del self._events[:i]
+
+    @property
+    def rate(self) -> float:
+        if not self._events:
+            return 0.0
+        # sustained rate over the full sliding window: stable under bursts
+        # (dividing by the observed span would wildly overestimate right
+        # after a tight batch of events)
+        total = sum(n for _, n in self._events)
+        return total / self.window if self.window > 0 else 0.0
+
+    def eta_seconds(self, remaining: float,
+                    rate: float | None = None) -> float | None:
+        """Estimated seconds to process `remaining` units at current rate."""
+        r = self.rate if rate is None else rate
+        if r <= 0 or remaining <= 0:
+            return None
+        return remaining / r
+
+
+def chunks(seq: Iterable, size: int):
+    """Yield fixed-size lists from an iterable (batching helper)."""
+    batch: list = []
+    for item in seq:
+        batch.append(item)
+        if len(batch) >= size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch

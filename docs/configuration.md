@@ -1,0 +1,160 @@
+# Configuration reference
+
+Configuration is layered (later wins):
+
+1. built-in defaults (`datafactory/config.py`)
+2. YAML file (`--config path` or the first of `config/default.yaml`,
+   `config.yaml` found in the working directory)
+3. environment variables `DATAFACTORY_<SECTION>__<KEY>=value`
+   (e.g. `DATAFACTORY_NETWORK__PER_HOST_RPS=4`)
+4. CLI flags (`--target-size`, `--provider`, `--format`, `--concurrency`,
+   `--workdir`, `--log-level`, `--no-robots`)
+
+Write a starter file with:
+
+```bash
+datafactory init --path config/default.yaml
+```
+
+## Top level
+
+| key | type | default | notes |
+|---|---|---|---|
+| `workdir` | str | `workdir` | stages, sqlite state, exports |
+| `dataset_name` | str | `dataset` | export folder name (plan may override) |
+| `topic` | str | `""` | force topic (overrides parsed instruction) |
+| `dataset_type` | str | `general` | see planner for the type list |
+| `target_size` | str | `100 MB` | `100 MB`, `10 GB`, `1.5 GiB`, … |
+| `target_size_explicit` | bool | `false` | set automatically for `--target-size` / env; only then does config beat an instruction-mentioned size |
+| `seed` | int | `42` | deterministic sampling seeds |
+| `log_level` | str | `INFO` | DEBUG/INFO/WARNING/ERROR |
+| `providers` | list | `[]` | force providers (bypasses planner choice) |
+| `provider_options` | dict | `{}` | per-provider options (see below) |
+
+## `network`
+
+| key | default | notes |
+|---|---|---|
+| `user_agent` | `DataFactoryBot/0.1 (…)` | honest identification |
+| `timeout_seconds` | `30` | total request timeout |
+| `connect_timeout_seconds` | `10` | TCP/TLS connect |
+| `max_retries` | `3` | retries for 429/5xx/timeouts |
+| `backoff_base` / `backoff_max` | `0.5` / `30` | exponential backoff + jitter |
+| `per_host_rps` / `per_host_burst` | `2.0` / `4` | token bucket per host |
+| `max_response_bytes` | `20 MB` | streaming cap per response |
+| `respect_robots` | `true` | robots.txt enforcement |
+| `verify_ssl` | `true` | system CA bundle is auto-detected |
+| `http2` | `false` | |
+| `proxy_url` | `""` | optional HTTP(S) proxy |
+
+## `crawl`
+
+| key | default |
+|---|---|
+| `max_depth` | `2` |
+| `max_pages_per_host` | `50` |
+| `max_pages_total` | `5000` |
+| `allowed_domains` / `blocked_domains` | `[]` |
+| `url_include_patterns` / `url_exclude_patterns` | `[]` (regex) |
+| `concurrency` | `8` |
+| `same_domain_only` | `true` (providers may relax for topic crawls) |
+| `fetch_sitemaps` | `true` |
+| `sitemap_max_urls` | `2000` |
+
+## `collect`
+
+| key | default | notes |
+|---|---|---|
+| `max_raw_bytes` | `20 GB` | hard disk-safety ceiling |
+| `max_records` | `2000000` | record ceiling |
+| `batch_size` | `200` | records per clean/verify batch |
+| `queue_size` | `500` | inter-stage queue bound (backpressure) |
+| `provider_timeout_seconds` | `900` | reserved for provider-level budgets |
+
+## `quality`
+
+| key | default | notes |
+|---|---|---|
+| `min_text_chars` / `max_text_chars` | `200` / `200000` | |
+| `min_word_count` | `40` | |
+| `max_boilerplate_ratio` | `0.55` | |
+| `near_dup_threshold` | `0.85` | MinHash Jaccard bar |
+| `minhash_num_perm` / `minhash_bands` | `64` / `16` | must divide evenly |
+| `corroboration_min_sources` | `2` | independent hosts for VERIFIED |
+| `enable_contradiction_check` | `true` | flags, never drops |
+| `languages_allowed` | `[]` | empty = all (script gate off) |
+| `min_relevance` | `0.03` | topic-overlap floor |
+
+## `export`
+
+| key | default |
+|---|---|
+| `formats` | `[jsonl]` (+ `parquet` auto for ≥1 GB targets) |
+| `shard_size` | `256 MB` |
+| `include_unverified` | `false` (exports the verified stage) |
+| `include_uncertain` | `true` |
+| `hf_compatible` | `true` |
+| `checksums` | `true` |
+
+## `llm` (optional)
+
+| key | default |
+|---|---|
+| `enabled` | `false` |
+| `provider` | `openai_compat` \| `ollama` \| `none` |
+| `base_url` | `""` (provider default) |
+| `api_key_env` | `DATAFACTORY_API_KEY` |
+| `model` | `""` |
+| `temperature` / `max_tokens` | `0.2` / `2048` |
+| `use_tool_calling` | `true` |
+
+## `monitor`
+
+| key | default |
+|---|---|
+| `progress_interval_seconds` | `5` |
+| `sample_interval_seconds` | `2` |
+| `write_jsonl_log` | `true` → `workdir/progress.jsonl` |
+
+## `provider_options` examples
+
+```yaml
+provider_options:
+  pypi:
+    max_results: 9000          # package budget
+    concurrency: 8             # parallel JSON fetches
+    prefix: "py"               # optional simple-index prefix filter
+    packages: [requests, flask]  # explicit package list (skips discovery)
+  npm:
+    max_results: 2500
+    query: "react hooks"       # override the derived search query
+    include_readme: true
+  github:
+    max_results: 800
+    sort: stars                # stars | forks | updated
+    query: "topic:python"      # raw search query override
+  web:
+    seed_urls: ["https://docs.python.org/3/"]
+    use_search: false          # skip search engines
+    max_pages: 300
+    max_depth: 3
+  docs:
+    seed_urls: ["https://example.org/docs/"]
+    sitemap_max_urls: 500
+  commoncrawl:
+    match_patterns: ["docs.python.org/*"]
+    max_results: 200
+  huggingface:
+    query: "python tutorials"
+    max_results: 100
+```
+
+## Environment examples
+
+```bash
+export DATAFACTORY_WORKDIR=data
+export DATAFACTORY_TARGET_SIZE="10 GB"
+export DATAFACTORY_NETWORK__PER_HOST_RPS=4
+export DATAFACTORY_NETWORK__RESPECT_ROBOTS=true
+export DATAFACTORY_EXPORT__FORMATS="jsonl,parquet"
+```
