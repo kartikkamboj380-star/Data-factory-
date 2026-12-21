@@ -62,6 +62,17 @@ class CollectConfig:
     batch_size: int = 200                # records per extraction/cleaning batch
     queue_size: int = 500                # backpressure bound between stages
     provider_timeout_seconds: float = 900.0
+    # content-addressed cache for downloads/extracted artifacts
+    cache_dir: str = ""                  # empty = <workdir>/cache
+    max_cache_bytes: str = "2 GB"
+
+
+@dataclass
+class RetentionConfig:
+    """Which intermediate stages survive a successful export."""
+    keep_raw: bool = False               # raw stage is deleted after export
+    keep_intermediate: bool = False      # extracted/cleaned/rejected deleted
+    delete_workdir_on_success: bool = False
 
 
 @dataclass
@@ -77,6 +88,8 @@ class QualityConfig:
     enable_contradiction_check: bool = True
     languages_allowed: list[str] = field(default_factory=list)  # empty = all
     min_relevance: float = 0.03         # topic-overlap floor for keeping
+    code_verification: bool = True      # static code checks (syntax/AST)
+    execute_code_tests: bool = False    # sandboxed execution (opt-in)
 
 
 @dataclass
@@ -87,6 +100,7 @@ class ExportConfig:
     include_uncertain: bool = True       # ...but keep UNCERTAIN, flagged
     hf_compatible: bool = True
     checksums: bool = True
+    adapter_format: str = ""             # "" | chat | instruction_io
 
 
 @dataclass
@@ -120,10 +134,16 @@ class Config:
     target_size_explicit: bool = False
     seed: int = 42
     log_level: str = "INFO"
+    # quality profile: strict | balanced | fast (see datafactory/quality/policy.py)
+    quality_profile: str = "balanced"
+    # dataset natural-language scope (e.g. "hi,en") and region context ("IN")
+    languages: str = ""
+    region: str = ""
 
     network: NetworkConfig = field(default_factory=NetworkConfig)
     crawl: CrawlConfig = field(default_factory=CrawlConfig)
     collect: CollectConfig = field(default_factory=CollectConfig)
+    retention: RetentionConfig = field(default_factory=RetentionConfig)
     quality: QualityConfig = field(default_factory=QualityConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)

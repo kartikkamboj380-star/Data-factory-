@@ -228,3 +228,87 @@ measured line every N seconds and appends `progress.jsonl`; ETA is
 `remaining_target_bytes / measured_cleaned_bytes_per_s`. The final
 `report.md` is regenerated from the manifest (measured disk sizes,
 verification summary, provider results, errors, checksums).
+
+---
+
+## 9. Quality upgrade (v0.2)
+
+### 9.1 Structured records
+
+`extract/structuring.py` converts a cleaned document into typed children:
+
+```
+document ──► coding_qa (instruction + code + explanation)
+         ├─► qa        (question heading + answer prose)
+         ├─► code      (code block without a usable instruction)
+         └─► docs_chunk (labeled instructional prose)
+```
+
+The parent record is consumed when children are produced — no content is
+duplicated. `topic` labels are derived from the record's own headings/titles
+(never the user prompt, which stays in job metadata). The pipeline then dedups
+children on *task content* (`clean/dedup.py: task_key`) so two pages wrapping
+the same code example collide, while genuinely different algorithms survive.
+
+### 9.2 Quality states and the acceptance gate
+
+```
+VERIFIED   all required checks passed with adequate evidence
+LIKELY     strong but incomplete evidence (excluded from strict exports)
+UNCERTAIN  insufficient/conflicting evidence        -> quarantine
+INVALID    demonstrably broken (== REJECTED)        -> excluded
+NOT_RUN    a mandatory validator could not run      -> capped at LIKELY
+```
+
+`quality/policy.py` is the single acceptance authority for the export stage:
+verdict set + schema validation + license policy. `strict` exports VERIFIED
+only; `balanced` adds LIKELY; `fast` shares balanced's gate (cheaper early
+filters only). Every exclusion is counted as `quarantined` with reason codes.
+
+### 9.3 Code verification
+
+`quality/code_verify.py`:
+
+* Python — `ast.parse` in-process (safe: parsing never executes) +
+  conservative undefined-name scan (WARN, never FAIL). Failures of syntax are
+  verdict-INVALID with `code_syntax_error`.
+* Other languages — `NOT_RUN` honestly (no parser shipped); optional
+  `tree-sitter-languages` extra enables real parsing.
+* Execution — opt-in (`quality.execute_code_tests`), always in a subprocess
+  with `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_NPROC`, `RLIMIT_FSIZE`, isolated
+  interpreter (`python -I -S`), wall-clock kill. Untrusted code never runs in
+  the host process; sandbox unavailability is reported as NOT_RUN, never PASS.
+
+Evidence entries (`verification_evidence`) carry validator/status/details and
+are exported with the record.
+
+### 9.4 Metrics & reconciliation
+
+`report/metrics.py` keeps per-stage ledgers:
+
+```
+in == accepted + rejected + quarantined + skipped      (per stage)
+```
+
+with one documented exception (clean stage: 1 parent → N children, recorded in
+`notes`). At export time the JSONL files are **recounted** and compared to the
+ledger; `metrics.json` (atomic tmp+rename, checksummed) and the manifest
+record the reconciliation result. Tests assert ledger == writer count == file
+recount.
+
+### 9.5 Safe archives & caching
+
+`collect/archive_safe.py` streams downloads to disk (never a full archive in
+RAM), validates gzip end-of-stream markers (truncated archives →
+`truncated_archive` error + retry + README-API fallback for GitHub, instead of
+the historical EOFError crash), and extracts tar members with path-traversal,
+symlink, file-count and byte caps. `storage/cache.py` stores extracted trees
+content-addressed (`sha256(kind|version|url)`) under a hard budget with LRU
+eviction, so resumed jobs skip unchanged archives.
+
+### 9.6 Storage & retention
+
+After a successful export the orchestrator deletes `stages/raw` (unless
+`retention.keep_raw`) and `stages/extracted`/`cleaned`/`rejected` (unless
+`retention.keep_intermediate`). Verified stage + export are always kept. A
+disk-headroom check (`need ≈ 3 × target`) runs before collection starts.

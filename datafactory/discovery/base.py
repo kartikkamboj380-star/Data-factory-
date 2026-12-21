@@ -44,6 +44,7 @@ class DiscoveryContext:
     provider_options: dict[str, Any] = field(default_factory=dict)
     counters: dict[str, int] = field(default_factory=dict)
     state: Any = None                 # optional JobState (durable resume)
+    cache: Any = None                 # optional ContentAddressedCache
 
     @property
     def options(self) -> dict[str, Any]:
@@ -108,7 +109,8 @@ def load_all_providers() -> None:
     """Import built-in provider modules so they self-register."""
     from .providers import (  # noqa: F401  (import for side effect)
         archive_provider, docs_crawl_provider, github_provider,
-        huggingface_provider, npm_provider, pypi_provider, web_provider,
+        huggingface_provider, local_provider, npm_provider, pypi_provider,
+        web_provider,
     )
 
 

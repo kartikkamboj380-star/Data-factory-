@@ -2,6 +2,13 @@
 
 Input: extracted records (streamed in batches).  Output: kept records with
 attached scores, plus rejected records carrying machine-readable reasons.
+
+After the check suite passes, each surviving document record is expanded into
+typed structured children (see :mod:`datafactory.extract.structuring`);
+deduplication then runs on the *task content* (instruction+code / question+
+answer) so near-identical examples cannot leak into the export even when the
+surrounding page text differs.
+
 The pipeline is pure CPU + sqlite — no network, no LLM required.
 """
 
@@ -12,10 +19,12 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from ..config import QualityConfig
+from ..extract.structuring import structure_records
+from ..quality.code_verify import scan_and_redact_secrets
 from ..records import Record
 from ..storage.chunkstore import DedupIndex
 from . import quality_checks as qc
-from .dedup import MinHasher, exact_key
+from .dedup import MinHasher, exact_key, task_key
 
 log = logging.getLogger("datafactory.clean")
 
@@ -41,6 +50,7 @@ class CleanPipeline:
         self.hasher = MinHasher(num_perm=cfg.minhash_num_perm,
                                 bands=cfg.minhash_bands)
         self._seen_exact: set[str] = set()   # in-run exact cache (bounded)
+        self._seen_task: set[str] = set()    # structured task keys (bounded)
         self._exact_cap = 500_000
 
     # ---------------------------------------------------------------- run
@@ -55,7 +65,7 @@ class CleanPipeline:
             out = CleanResult()
         res = qc.CheckResult()
 
-        # 1) exact duplicate (disk index + in-run cache)
+        # 1) exact duplicate on the full document text (disk index + cache)
         key = exact_key(rec.text)
         if key in self._seen_exact:
             self._reject(rec, out, ["duplicate_exact"], res)
@@ -66,7 +76,7 @@ class CleanPipeline:
             self._reject(rec, out, ["duplicate_exact"], res)
             return
 
-        # 2) structural / encoding / boilerplate / spam
+        # 2) structural / encoding / boilerplate / spam / contamination
         qc.check_encoding(rec.text, res)
         qc.check_structure(rec.text, self.cfg.min_text_chars,
                            self.cfg.min_word_count,
@@ -75,33 +85,76 @@ class CleanPipeline:
         qc.check_spam(rec.text, res)
         qc.check_language(rec.text, self.cfg.languages_allowed, res)
         qc.check_relevance(rec.text, self.keywords, self.min_relevance, res)
+        qc.check_contamination(rec.text, res, title=rec.title)
         if self.cfg.enable_contradiction_check:
             qc.check_contradiction(rec.text, res)
-
-        # 3) near-duplicate (MinHash LSH, verified similarity)
-        if res.ok:
-            dup_id = self.hasher.find_near_dup(
-                self.index, rec.text, rec.id,
-                threshold=self.cfg.near_dup_threshold)
-            if dup_id:
-                rec.duplicate_of = dup_id
-                self._reject(rec, out, ["duplicate_near"], res)
-                return
-
         if not res.ok:
             self._reject(rec, out, res.reasons, res)
             return
 
-        # ---- keep
-        rec.quality_scores.update(res.scores)
-        if res.scores.get("contradiction"):
-            rec.checks["contradiction"] = True
-            rec.verdict_reasons.append("internal_numeric_conflict")
-        self.index.add_exact(key, rec.id)
-        if len(self._seen_exact) < self._exact_cap:
-            self._seen_exact.add(key)
-        out.kept.append(rec)
-        out.add_stat("kept")
+        # 3) secrets scanning + redaction (kept records only; flagged)
+        rec.text, n_secrets = scan_and_redact_secrets(rec.text)
+        if n_secrets:
+            rec.checks["secrets_redacted"] = n_secrets
+            out.add_stat("secrets_redacted", n_secrets)
+            key = exact_key(rec.text)   # text changed: re-key
+
+        # 4) near-duplicate on the document (MinHash LSH, verified similarity)
+        dup_id = self.hasher.find_near_dup(
+            self.index, rec.text, rec.id,
+            threshold=self.cfg.near_dup_threshold)
+        if dup_id:
+            rec.duplicate_of = dup_id
+            self._reject(rec, out, ["duplicate_near"], res)
+            return
+
+        # 5) structure into typed children; dedup each on task content
+        children = structure_records(rec)
+        kept_any = False
+        for child in children:
+            if self._child_is_duplicate(child, out):
+                continue
+            rec.quality_scores.update(res.scores)
+            if res.scores.get("contradiction"):
+                child.checks["contradiction"] = True
+                child.verdict_reasons.append("internal_numeric_conflict")
+            out.kept.append(child)
+            out.add_stat(f"typed:{child.record_type}")
+            kept_any = True
+        if kept_any:
+            self.index.add_exact(key, rec.id)
+            if len(self._seen_exact) < self._exact_cap:
+                self._seen_exact.add(key)
+            out.add_stat("kept")
+            if len(children) > 1:
+                out.add_stat("structured_docs", 1)
+        else:
+            # every child was a duplicate — the parent is consumed too
+            rec.duplicate_of = rec.duplicate_of or children[0].id
+            rec.checks["reject_reasons"] = ["duplicate_task_content"]
+            out.rejected.append((rec, ["duplicate_task_content"]))
+            out.add_stat("reject:duplicate_task_content")
+            out.add_stat("rejected")
+
+    def _child_is_duplicate(self, child: Record, out: CleanResult) -> bool:
+        """Exact + near dedup on the child's canonical task content."""
+        tkey = task_key(child)
+        if tkey in self._seen_task:
+            child.duplicate_of = ""
+            out.add_stat("reject:duplicate_task_content")
+            out.add_stat("rejected")
+            return True
+        dup_id = self.hasher.find_near_dup(
+            self.index, child.text, child.id,
+            threshold=self.cfg.near_dup_threshold)
+        if dup_id and dup_id != child.id:
+            child.duplicate_of = dup_id
+            out.add_stat("reject:duplicate_near_task")
+            out.add_stat("rejected")
+            return True
+        if len(self._seen_task) < self._exact_cap:
+            self._seen_task.add(tkey)
+        return False
 
     @staticmethod
     def _reject(rec: Record, out: CleanResult, reasons: list[str],

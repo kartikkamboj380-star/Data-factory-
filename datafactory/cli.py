@@ -55,6 +55,27 @@ def _build_config(args: argparse.Namespace) -> Config:
     if getattr(args, "no_robots", False):
         overrides.setdefault("network", {})
         overrides["network"]["respect_robots"] = False
+    if getattr(args, "quality", None):
+        overrides["quality_profile"] = args.quality
+    if getattr(args, "language", None):
+        overrides["languages"] = args.language
+    if getattr(args, "region", None):
+        overrides["region"] = args.region
+    if getattr(args, "keep_raw", False):
+        overrides.setdefault("retention", {})
+        overrides["retention"]["keep_raw"] = True
+    if getattr(args, "keep_intermediate", False):
+        overrides.setdefault("retention", {})
+        overrides["retention"]["keep_intermediate"] = True
+    if getattr(args, "cache_dir", None):
+        overrides.setdefault("collect", {})
+        overrides["collect"]["cache_dir"] = args.cache_dir
+    if getattr(args, "max_cache_size", None):
+        overrides.setdefault("collect", {})
+        overrides["collect"]["max_cache_bytes"] = args.max_cache_size
+    if getattr(args, "adapter", None):
+        overrides.setdefault("export", {})
+        overrides["export"]["adapter_format"] = args.adapter
     if getattr(args, "log_level", None):
         overrides["log_level"] = args.log_level
     cfg = load_config(getattr(args, "config", None), overrides)
@@ -199,6 +220,101 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_inspect(args: argparse.Namespace) -> int:
+    """Summarize an export directory: counts, verdicts, types, licenses."""
+    from .report.inspect import inspect_export
+    cfg = _build_config(args)
+    path = Path(args.input) if args.input else cfg.workdir_path / "export"
+    summary = inspect_export(path)
+    if summary.get("error"):
+        print(summary["error"])
+        return 1
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    out = Path(args.out) if args.out else None
+    if out:
+        out.write_text(json.dumps(summary, indent=2, ensure_ascii=False),
+                       encoding="utf-8")
+        print(f"\nwrote {out}")
+    return 0
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    """Validate a JSONL dataset against the record schemas (independent)."""
+    from .schemas import SCHEMA_VERSION, validate_export_set
+    from .records import record_from_json
+    path = Path(args.input)
+    if not path.exists():
+        print(f"error: {path} does not exist", file=sys.stderr)
+        return 2
+    records = []
+    malformed = 0
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for i, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(record_from_json(line))
+            except json.JSONDecodeError:
+                malformed += 1
+                if malformed <= 5:
+                    print(f"  malformed JSON on line {i}")
+    summary = validate_export_set(records)
+    summary["file"] = str(path)
+    summary["malformed_lines"] = malformed
+    summary["schema_version"] = SCHEMA_VERSION
+    strict_fail = args.strict and (not summary["valid"] or malformed)
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    if strict_fail:
+        print("STRICT VALIDATION: FAILED")
+        return 1
+    print("validation complete")
+    return 0
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    """Free storage: cache/temp by default; intermediates with --all."""
+    from .storage.cache import ContentAddressedCache
+    cfg = _build_config(args)
+    workdir = cfg.workdir_path
+    freed = 0
+    cache_dir = Path(args.cache_dir) if args.cache_dir else \
+        workdir / "cache"
+    if cache_dir.exists():
+        cache = ContentAddressedCache(cache_dir, max_bytes=1)
+        freed += cache.clear()
+        print(f"cache: freed {human_size(freed)} from {cache_dir}")
+    for name in (".download.part", "*.tmp"):
+        for p in workdir.rglob(name):
+            try:
+                freed += p.stat().st_size
+                p.unlink()
+            except OSError:
+                pass
+    if args.all:
+        import shutil
+        for stage in ("stages/raw", "stages/extracted", "stages/cleaned",
+                      "stages/rejected"):
+            d = workdir / stage
+            if d.exists():
+                size = sum(p.stat().st_size for p in d.rglob("*")
+                           if p.is_file())
+                shutil.rmtree(d, ignore_errors=True)
+                freed += size
+                print(f"removed {stage}: {human_size(size)}")
+    print(f"total freed: {human_size(freed)}")
+    return 0
+
+
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    """Run the synthetic local benchmark (no network needed)."""
+    from .benchmark import run_benchmark
+    result = run_benchmark(profile=args.profile, out=Path(args.out)
+                           if args.out else None)
+    print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
+    return 0
+
+
 # ---------------------------------------------------------------- parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -235,6 +351,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--concurrency", type=int, default=None)
     sp.add_argument("--no-robots", action="store_true",
                     help="disable robots.txt checks (not recommended)")
+    sp.add_argument("--quality", default=None,
+                    choices=["strict", "balanced", "fast"],
+                    help="quality profile (strict exports VERIFIED only)")
+    sp.add_argument("--language", default=None,
+                    help="natural-language scope, e.g. 'hi,en'")
+    sp.add_argument("--region", default=None,
+                    help="regional context, e.g. 'IN' for India")
+    sp.add_argument("--keep-raw", action="store_true",
+                    help="keep the raw stage after export")
+    sp.add_argument("--keep-intermediate", action="store_true",
+                    help="keep extracted/cleaned stages after export")
+    sp.add_argument("--cache-dir", default=None,
+                    help="content-addressed cache directory")
+    sp.add_argument("--max-cache-size", default=None,
+                    help="cache budget, e.g. '2 GB'")
+    sp.add_argument("--adapter", default=None,
+                    choices=["chat", "instruction_io"],
+                    help="fine-tuning export adapter (default: canonical)")
     add_common(sp)
     sp.set_defaults(func=cmd_run)
 
@@ -250,6 +384,36 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(sp)
     sp.add_argument("--out", default=None, help="write to file")
     sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("inspect", help="summarize an export directory")
+    add_common(sp)
+    sp.add_argument("--input", default=None,
+                    help="export dir (default <workdir>/export)")
+    sp.add_argument("--out", default=None, help="write JSON summary to file")
+    sp.set_defaults(func=cmd_inspect)
+
+    sp = sub.add_parser("validate",
+                        help="validate a JSONL export against the schemas")
+    sp.add_argument("--input", required=True, help="JSONL file to validate")
+    sp.add_argument("--strict", action="store_true",
+                    help="exit non-zero on any issue")
+    sp.set_defaults(func=cmd_validate)
+
+    sp = sub.add_parser("cleanup", help="free cache/temp storage")
+    add_common(sp)
+    sp.add_argument("--safe", action="store_true", default=True,
+                    help="only cache/temp files (default)")
+    sp.add_argument("--all", action="store_true",
+                    help="also delete intermediate stage files")
+    sp.add_argument("--cache-dir", default=None)
+    sp.set_defaults(func=cmd_cleanup)
+
+    sp = sub.add_parser("benchmark",
+                        help="run the local synthetic benchmark")
+    sp.add_argument("--profile", default="standard",
+                    choices=["standard", "fast", "strict"])
+    sp.add_argument("--out", default=None, help="write JSON result to file")
+    sp.set_defaults(func=cmd_benchmark)
 
     return p
 

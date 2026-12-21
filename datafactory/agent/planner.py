@@ -27,6 +27,8 @@ _SIZE_RE = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b", re.I)
 
 _TYPE_PATTERNS: list[tuple[str, re.Pattern]] = [
+    ("gk", re.compile(r"\b(gk|general knowledge|world knowledge|"
+                      r"facts? (dataset|corpus)|trivia)\b", re.I)),
     ("qa", re.compile(r"\b(question[s]?[ -]answers?|q&a|quiz|faq|"
                       r"questions and answers)\b", re.I)),
     ("instruction", re.compile(r"\b(instruction(s)?[ -]following|"
@@ -53,6 +55,19 @@ _LANG_RE = re.compile(
     r"(?<![\w])(python|javascript|typescript|c#|csharp|c\+\+|cpp|java|"
     r"golang|rust|ruby|php|swift|kotlin|scala|sql|html|css|perl|r|matlab|"
     r"\.net|dotnet|node(?:\.js)?|react|django|flutter)(?![\w+#])", re.I)
+
+# natural (human) language scope: "in Hindi and English", "multilingual", ...
+_NATLANG_MAP = {"hindi": "hi", "english": "en", "bengali": "bn",
+                "tamil": "ta", "telugu": "te", "marathi": "mr",
+                "spanish": "es", "french": "fr", "german": "de",
+                "arabic": "ar", "chinese": "zh", "japanese": "ja",
+                "portuguese": "pt", "russian": "ru", "urdu": "ur",
+                "gujarati": "gu", "kannada": "kn", "malayalam": "ml",
+                "punjabi": "pa", "odia": "or", "assamese": "as"}
+_NATLANG_RE = re.compile(
+    r"\b(" + "|".join(_NATLANG_MAP) + r")\b", re.I)
+_INDIAN_CONTEXT_RE = re.compile(
+    r"\b(india(n)?|bharat|indian gk|hindustan)\b", re.I)
 
 # package registries only make sense for their own ecosystems
 _REGISTRY_LANGUAGES = {"pypi": {"python"}, "npm": {"javascript", "typescript",
@@ -92,6 +107,14 @@ class Plan:
     export_formats: list[str] = field(default_factory=lambda: ["jsonl"])
     budgets: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # short human/topic label placed on records (NEVER the whole prompt)
+    topic_label: str = ""
+    # subtopic coverage plan (e.g. ["linked lists", "sorting", ...])
+    subtopics: list[str] = field(default_factory=list)
+    # natural-language scope ("hi,en") and regional context ("IN")
+    languages: str = ""
+    region: str = ""
+    quality_profile: str = "balanced"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -109,6 +132,11 @@ class Plan:
             "export_formats": self.export_formats,
             "budgets": self.budgets,
             "notes": self.notes,
+            "topic_label": self.topic_label,
+            "subtopics": self.subtopics,
+            "languages": self.languages,
+            "region": self.region,
+            "quality_profile": self.quality_profile,
         }
 
     @classmethod
@@ -127,6 +155,11 @@ class Plan:
             export_formats=d.get("export_formats", ["jsonl"]),
             budgets=d.get("budgets", {}),
             notes=d.get("notes", []),
+            topic_label=d.get("topic_label", ""),
+            subtopics=list(d.get("subtopics", [])),
+            languages=d.get("languages", ""),
+            region=d.get("region", ""),
+            quality_profile=d.get("quality_profile", "balanced"),
         )
 
 
@@ -165,6 +198,12 @@ def parse_instruction(instruction: str,
     lm = _LANG_RE.search(text)
     if lm:
         language = lm.group(0).lower()
+        # a programming language without an explicit type means programming
+        if dataset_type == "general" and language in (
+                "python", "javascript", "typescript", "c#", "csharp", "c++",
+                "cpp", "java", "golang", "rust", "ruby", "php", "swift",
+                "kotlin", "scala", "perl", "matlab"):
+            dataset_type = "programming"
 
     # --------------------------------------------------------------- topic
     topic = text
@@ -177,6 +216,30 @@ def parse_instruction(instruction: str,
     keywords = topic_keywords(topic, dataset_type)
     if language and language not in keywords:
         keywords.insert(0, language)
+
+    # --------------------------------------- natural language / region
+    languages = list(cfg.languages.split(",")) if cfg.languages else []
+    seen_lang: set[str] = set()
+    languages = [lang for lang in languages
+                 if lang.strip() and not (lang.strip().lower() in seen_lang
+                                          or seen_lang.add(
+                                              lang.strip().lower()))]
+    for m in _NATLANG_RE.finditer(text):
+        code = _NATLANG_MAP[m.group(1).lower()]
+        if code not in seen_lang:
+            seen_lang.add(code)
+            languages.append(code)
+    region = cfg.region or ""
+    indian_context = bool(_INDIAN_CONTEXT_RE.search(text)) or region == "IN"
+    if indian_context and not region:
+        region = "IN"
+    if indian_context and "en" not in languages:
+        languages.append("en")
+    language_cfg = ",".join(languages)
+
+    # ----------------------------------------------------- topic label
+    topic_label = _topic_label(topic)
+    subtopics = _subtopic_plan(topic, dataset_type, language)
 
     # ----------------------------------------------------------- providers
     base_list = list(_PROVIDER_BY_TYPE.get(dataset_type,
@@ -237,6 +300,11 @@ def parse_instruction(instruction: str,
         budgets={"max_records": cfg.collect.max_records,
                  "provider_count": len(providers)},
         notes=notes,
+        topic_label=topic_label,
+        subtopics=subtopics,
+        languages=language_cfg,
+        region=region,
+        quality_profile=cfg.quality_profile,
     )
 
 
@@ -260,6 +328,42 @@ def _rationale(provider: str, dataset_type: str, language: str) -> str:
     return reasons.get(provider, "")
 
 
+def _topic_label(topic: str) -> str:
+    """A short content-derived topic label (records never carry the prompt)."""
+    words = [w for w in re.findall(r"[a-zA-Z0-9+#.]+", topic)
+             if w.lower() not in {"containing", "includes", "including",
+                                  "covers", "cover", "from", "through",
+                                  "with", "examples", "knowledge"}]
+    label = " ".join(words[:6]).strip()
+    return (label[:60] or "general")
+
+
+def _subtopic_plan(topic: str, dataset_type: str,
+                   language: str) -> list[str]:
+    """A small coverage plan: subtopics inferred from the instruction."""
+    text = topic.lower()
+    known: dict[str, list[str]] = {
+        "programming": ["data structures", "algorithms", "functions",
+                        "classes and objects", "error handling",
+                        "standard library", "debugging", "best practices"],
+        "gk": ["history", "geography", "polity", "science", "culture",
+               "current affairs"],
+        "math_science": ["arithmetic", "algebra", "geometry", "calculus",
+                         "statistics"],
+        "qa": ["factual questions", "explanations", "comparisons",
+               "how-to"],
+        "general": ["tutorials", "concepts", "examples", "reference"],
+    }
+    subs = list(known.get(dataset_type, known["general"]))
+    # explicit "covering X, Y and Z" lists
+    m = re.search(r"(?:cover(?:ing|s)?|includes?|containing)\s+(.+)$", text)
+    if m:
+        explicit = [s.strip(" .,") for s in re.split(r",| and |/", m.group(1))
+                    if 3 < len(s.strip(" .,")) < 40]
+        subs = explicit[:8] or subs
+    return subs[:8]
+
+
 def apply_config_overrides(plan: Plan, cfg: Config) -> Plan:
     """Re-apply operator configuration onto a plan.
 
@@ -269,7 +373,12 @@ def apply_config_overrides(plan: Plan, cfg: Config) -> Plan:
     """
     if cfg.topic:
         plan.topic = cfg.topic
+        plan.topic_label = _topic_label(cfg.topic)
         plan.keywords = topic_keywords(plan.topic, plan.dataset_type)
+    if cfg.languages:
+        plan.languages = cfg.languages
+    if cfg.region:
+        plan.region = cfg.region
     if cfg.dataset_name and cfg.dataset_name != "dataset":
         plan.dataset_name = cfg.dataset_name
     if cfg.providers:

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from ..records import Record
+from ..schemas import export_view, to_chat_messages, to_instruction_io
 
 log = logging.getLogger("datafactory.export")
 
@@ -29,12 +30,13 @@ class ShardWriter:
     """Base class: rotates output files at ``shard_bytes``."""
 
     def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
-                 suffix: str):
+                 suffix: str, adapter: str = ""):
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.basename = basename
         self.shard_bytes = max(1, shard_bytes)
         self.suffix = suffix
+        self.adapter = adapter
         self._index = 0
         self._fh: Any = None
         self._bytes = 0
@@ -103,31 +105,25 @@ class ShardWriter:
         self.close()
 
 
-def _public_fields(rec: Record) -> dict[str, Any]:
-    """Export schema: content + provenance + quality (stable field order)."""
-    return {
-        "id": rec.id,
-        "text": rec.text,
-        "title": rec.title,
-        "content_type": rec.content_type,
-        "language": rec.language,
-        "topic": rec.topic,
-        "source_url": rec.source_url,
-        "source_provider": rec.source_provider,
-        "source_host": rec.source_host,
-        "source_id": rec.source_id,
-        "license": rec.license,
-        "collected_at": rec.collected_at,
-        "verdict": rec.verdict,
-        "verdict_reasons": rec.verdict_reasons,
-        "quality_scores": rec.quality_scores,
-        "origin": rec.origin,
-    }
+def _public_fields(rec: Record, adapter: str = "") -> dict[str, Any]:
+    """Export schema: canonical v2 record (content + structured fields +
+    provenance + quality), or a fine-tuning adapter view."""
+    if adapter == "chat":
+        view = to_chat_messages(rec)
+        if view is not None:
+            return view
+    elif adapter == "instruction_io":
+        view = to_instruction_io(rec)
+        if view is not None:
+            return view
+    return export_view(rec)
 
 
 class JsonlWriter(ShardWriter):
-    def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
-        super().__init__(out_dir, basename, shard_bytes, ".jsonl")
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 adapter: str = ""):
+        super().__init__(out_dir, basename, shard_bytes, ".jsonl",
+                         adapter=adapter)
 
     def _open_fh(self, path: Path):
         return open(path, "a", encoding="utf-8")
@@ -136,7 +132,8 @@ class JsonlWriter(ShardWriter):
         fh.close()
 
     def write(self, record: Record) -> int:
-        line = json.dumps(_public_fields(record), ensure_ascii=False,
+        line = json.dumps(_public_fields(record, self.adapter),
+                          ensure_ascii=False,
                           separators=(",", ":")) + "\n"
         data = line.encode("utf-8")
         self._maybe_rotate(len(data))
@@ -148,8 +145,10 @@ class JsonlWriter(ShardWriter):
 class JsonWriter(ShardWriter):
     """One JSON array per shard (still bounded by shard size)."""
 
-    def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
-        super().__init__(out_dir, basename, shard_bytes, ".json")
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 adapter: str = ""):
+        super().__init__(out_dir, basename, shard_bytes, ".json",
+                         adapter=adapter)
         self._first = True
 
     def _open_fh(self, path: Path):
@@ -164,7 +163,8 @@ class JsonWriter(ShardWriter):
         fh.close()
 
     def write(self, record: Record) -> int:
-        body = "  " + json.dumps(_public_fields(record), ensure_ascii=False)
+        body = "  " + json.dumps(_public_fields(record, self.adapter),
+                                 ensure_ascii=False)
         data = body.encode("utf-8")
         self._maybe_rotate(len(data) + 3)
         chunk = body if self._first else ",\n" + body
@@ -179,8 +179,10 @@ class CsvWriter(ShardWriter):
                "source_url", "source_provider", "source_id", "license",
                "collected_at", "verdict", "origin"]
 
-    def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
-        super().__init__(out_dir, basename, shard_bytes, ".csv")
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 adapter: str = ""):
+        super().__init__(out_dir, basename, shard_bytes, ".csv",
+                         adapter=adapter)
         self._csv: Any = None
 
     def _open_fh(self, path: Path):
@@ -197,7 +199,7 @@ class CsvWriter(ShardWriter):
 
     def write(self, record: Record) -> int:
         import io as _io
-        d = _public_fields(record)
+        d = _public_fields(record, self.adapter)
         row = [d.get(c, "") for c in self.COLUMNS]
         row = [json.dumps(v, ensure_ascii=False) if isinstance(
             v, (list, dict)) else v for v in row]
@@ -213,8 +215,10 @@ class CsvWriter(ShardWriter):
 class TxtWriter(ShardWriter):
     """Plain text: one document per shard separated by a record marker."""
 
-    def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
-        super().__init__(out_dir, basename, shard_bytes, ".txt")
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 adapter: str = ""):
+        super().__init__(out_dir, basename, shard_bytes, ".txt",
+                         adapter=adapter)
 
     def _open_fh(self, path: Path):
         return open(path, "a", encoding="utf-8")
@@ -238,13 +242,16 @@ class TxtWriter(ShardWriter):
 class ParquetWriter(ShardWriter):
     """Row-grouped parquet writer (buffered in small batches)."""
 
-    FIELDS = ["id", "text", "title", "content_type", "language", "topic",
-              "source_url", "source_provider", "source_host", "source_id",
-              "license", "collected_at", "verdict", "origin"]
+    FIELDS = ["id", "record_type", "text", "title", "fields", "topic",
+              "subtopic", "language", "difficulty", "region",
+              "content_type", "source_url", "source_provider", "source_host",
+              "source_id", "license", "collected_at", "verdict",
+              "verdict_reasons", "quality_scores", "origin"]
 
     def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
-                 batch_rows: int = 5000):
-        super().__init__(out_dir, basename, shard_bytes, ".parquet")
+                 batch_rows: int = 5000, adapter: str = ""):
+        super().__init__(out_dir, basename, shard_bytes, ".parquet",
+                         adapter=adapter)
         if not HAS_PARQUET:
             raise RuntimeError("pyarrow is not installed; parquet export "
                                "requires the 'parquet' extra")
@@ -282,6 +289,13 @@ class ParquetWriter(ShardWriter):
 
     def write(self, record: Record) -> int:
         d = _public_fields(record)
+        d.setdefault("record_type", record.record_type)
+        d.setdefault("subtopic", record.subtopic)
+        d.setdefault("difficulty", record.difficulty)
+        d.setdefault("region", record.region)
+        d.setdefault("verdict_reasons", record.verdict_reasons)
+        d.setdefault("quality_scores", record.quality_scores)
+        d.setdefault("fields", record.fields)
         row = {k: ("" if d.get(k) is None else
                    (json.dumps(d.get(k), ensure_ascii=False)
                     if isinstance(d.get(k), (list, dict)) else str(d.get(k))))
@@ -310,12 +324,12 @@ _WRITERS = {
 
 
 def make_writer(fmt: str, out_dir: Path, basename: str,
-                shard_bytes: int) -> ShardWriter:
+                shard_bytes: int, adapter: str = "") -> ShardWriter:
     fmt = fmt.lower()
     if fmt not in _WRITERS:
         raise ValueError(f"unsupported export format {fmt!r}; "
                          f"choose from {sorted(_WRITERS)}")
-    return _WRITERS[fmt](out_dir, basename, shard_bytes)
+    return _WRITERS[fmt](out_dir, basename, shard_bytes, adapter=adapter)
 
 
 def export_records(records: Iterator[Record], out_dir: Path,

@@ -1,0 +1,108 @@
+"""Export inspection: honest numbers from the actual files on disk.
+
+``inspect_export`` recounts the exported files (never trusting counters),
+validates every record against its schema, and summarizes quality, topics,
+licenses and storage.  Powers ``datafactory inspect`` and is used in tests to
+prove report/files agreement.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from ..records import Record, record_from_json
+from ..schemas import validate_record
+from ..util import human_size
+
+JSON_SUFFIXES = {".jsonl"}
+
+
+def _iter_records(export_dir: Path) -> tuple[list[Record], int]:
+    records: list[Record] = []
+    malformed = 0
+    for path in sorted(export_dir.rglob("*.jsonl")):
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(record_from_json(line))
+                except (json.JSONDecodeError, TypeError):
+                    malformed += 1
+    return records, malformed
+
+
+def inspect_export(path: str | Path) -> dict[str, Any]:
+    """Summarize an export directory (or workdir/export root)."""
+    path = Path(path)
+    if not path.exists():
+        return {"error": f"path does not exist: {path}"}
+    # pick the newest dataset dir if given the export root
+    if (path / "manifest.json").is_file():
+        dataset_dirs = [path]
+    else:
+        dataset_dirs = sorted(
+            (d for d in path.iterdir() if d.is_dir()
+             and (d / "manifest.json").is_file()),
+            key=lambda d: d.stat().st_mtime, reverse=True)
+        if not dataset_dirs:
+            return {"error": f"no export/manifest found under {path}"}
+    d = dataset_dirs[0]
+
+    records, malformed = _iter_records(d)
+    verdicts = Counter(r.verdict for r in records)
+    types = Counter(r.record_type or "document" for r in records)
+    topics = Counter((r.topic or "general")[:40] for r in records)
+    licenses = Counter(r.license.strip() or "unknown" for r in records)
+    providers = Counter(r.source_provider or "unknown" for r in records)
+    difficulties = Counter(r.difficulty or "unlabeled" for r in records)
+    issues = Counter()
+    for r in records:
+        for issue in validate_record(r):
+            issues[issue] += 1
+
+    # storage by stage (when inspecting a workdir)
+    storage: dict[str, Any] = {}
+    workdir = d.parent.parent if d.parent.name == "export" else None
+    if workdir and (workdir / "stages").exists():
+        for stage_dir_p in sorted((workdir / "stages").glob("*")):
+            if stage_dir_p.is_dir():
+                size = sum(p.stat().st_size for p in stage_dir_p.rglob("*")
+                           if p.is_file())
+                storage[stage_dir_p.name] = {
+                    "bytes": size, "human": human_size(size)}
+    export_size = sum(p.stat().st_size for p in d.rglob("*") if p.is_file())
+
+    return {
+        "export_dir": str(d),
+        "records": len(records),
+        "malformed_lines": malformed,
+        "verdicts": dict(verdicts.most_common()),
+        "record_types": dict(types.most_common()),
+        "difficulties": dict(difficulties.most_common()),
+        "topics_top10": dict(topics.most_common(10)),
+        "licenses": dict(licenses.most_common(15)),
+        "providers": dict(providers.most_common()),
+        "schema_issues": dict(issues.most_common(15)),
+        "schema_valid": not issues,
+        "export_bytes": export_size,
+        "export_human": human_size(export_size),
+        "stage_storage": storage,
+        "workdir_bytes": (human_size(_dir_size(workdir))
+                          if workdir and workdir.exists() else None),
+    }
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    for p in path.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return total

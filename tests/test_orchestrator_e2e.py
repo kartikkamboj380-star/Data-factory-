@@ -29,6 +29,9 @@ def _cfg(workdir: str, target: str = "50 MB") -> Config:
     cfg.monitor.write_jsonl_log = False
     cfg.export.formats = ["jsonl"]
     cfg.export.hf_compatible = True
+    # these tests inspect every stage; keep intermediates after export
+    cfg.retention.keep_raw = True
+    cfg.retention.keep_intermediate = True
     return cfg
 
 
@@ -71,13 +74,15 @@ def test_full_pipeline_local(local_site, tmp_path):
     for line in lines:
         rec = json.loads(line)
         assert rec["source_url"].startswith("http")
-        assert rec["verdict"] in ("VERIFIED", "UNCERTAIN", "INVALID")
+        assert rec["verdict"] in ("VERIFIED", "LIKELY", "UNCERTAIN",
+                                  "INVALID", "NOT_RUN")
         assert rec["id"]
 
     # verification summary present
     ver = manifest["quality"]["verification"]
     assert ver["total"] == result["records_exported"]
-    assert ver["verified"] + ver["uncertain"] + ver["invalid"] == ver["total"]
+    assert (ver["verified"] + ver["likely"] + ver["uncertain"]
+            + ver["invalid"] + ver["not_run"]) == ver["total"]
 
     # phase recorded as done
     st = JobState(w / "job.sqlite")

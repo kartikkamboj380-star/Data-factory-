@@ -3,6 +3,26 @@
 Every unit of data flowing through DATA FACTORY is a ``Record``.  Records are
 serialized as JSON objects (one per line) in stage files so the pipeline can
 stream arbitrarily large datasets without holding them in RAM.
+
+Record structure (v2 schema)
+----------------------------
+A record is no longer one giant ``text`` blob.  Records carry:
+
+* ``record_type``  - the task shape (document, qa, coding_qa, code, gk, ...)
+* ``fields``       - the structured payload (instruction/input/output/question/
+                     answer/code/explanation/tests/...), validated by
+                     :mod:`datafactory.schemas` before export
+* ``topic``/``subtopic`` - short, useful labels derived from content
+                     (never the whole user prompt)
+* provenance, license, quality verdict + evidence
+
+Quality states
+--------------
+``VERIFIED``   all required checks passed with adequate evidence
+``LIKELY``     strong but incomplete evidence (excluded from strict exports)
+``UNCERTAIN``  insufficient evidence / conflicting sources -> quarantine
+``INVALID``    failed checks (the REJECTED state) -> excluded from training
+``NOT_RUN``    a mandatory validator could not run -> treated like UNCERTAIN
 """
 
 from __future__ import annotations
@@ -15,6 +35,8 @@ from typing import Any
 
 from .util import now_iso, sha256_text
 
+SCHEMA_VERSION = "2.0"
+
 
 class Stage(str, Enum):
     RAW = "raw"              # bytes as downloaded + basic metadata
@@ -24,9 +46,11 @@ class Stage(str, Enum):
 
 
 class Verdict(str, Enum):
-    VERIFIED = "VERIFIED"        # corroborated / demonstrably sound
-    INVALID = "INVALID"          # demonstrably corrupted, irrelevant or wrong
-    UNCERTAIN = "UNCERTAIN"      # insufficient evidence or conflicting sources
+    VERIFIED = "VERIFIED"        # all required checks passed with evidence
+    LIKELY = "LIKELY"            # strong but incomplete evidence
+    UNCERTAIN = "UNCERTAIN"      # insufficient evidence / conflicts -> quarantine
+    INVALID = "INVALID"          # REJECTED: demonstrably broken or wrong
+    NOT_RUN = "NOT_RUN"          # mandatory validator could not run
     PENDING = "PENDING"          # not yet evaluated
 
 
@@ -42,9 +66,9 @@ class Record:
     """A single dataset record.
 
     Field groups:
-      identity/content - the payload itself
+      identity/content - the payload itself (text + structured fields)
       provenance       - where it came from and when
-      quality          - cleaning/verification results
+      quality          - cleaning/verification results and evidence
     """
 
     # --- identity / content -------------------------------------------------
@@ -53,7 +77,12 @@ class Record:
     title: str = ""
     content_type: str = "text"          # text | markdown | code | qa | ...
     language: str = ""                  # detected/declared BCP-47-ish tag
-    topic: str = ""
+    topic: str = ""                     # short topic label (never the prompt)
+    subtopic: str = ""
+    record_type: str = "document"       # document | docs_chunk | qa | coding_qa | ...
+    difficulty: str = ""                # beginner | intermediate | advanced | ""
+    region: str = ""                    # e.g. "IN" for India-context datasets
+    fields: dict[str, Any] = field(default_factory=dict)   # structured payload
 
     # --- provenance ---------------------------------------------------------
     source_url: str = ""
@@ -71,14 +100,20 @@ class Record:
     verdict: str = Verdict.PENDING.value
     verdict_reasons: list[str] = field(default_factory=list)
     quality_scores: dict[str, float] = field(default_factory=dict)
+    verification_evidence: list[dict[str, Any]] = field(default_factory=list)
     duplicate_of: str = ""
     origin: str = Origin.COLLECTED.value
     checks: dict[str, Any] = field(default_factory=dict)
+    schema_version: str = SCHEMA_VERSION
 
     # ------------------------------------------------------------------ util
     def compute_id(self) -> str:
         """Deterministic content-addressed id (stable across runs)."""
-        basis = f"{self.source_url}\n{self.title}\n{self.text}"
+        if self.fields:
+            basis = (f"{self.source_url}\n{self.title}\n{self.text}\n"
+                     f"{json.dumps(self.fields, sort_keys=True, ensure_ascii=False)}")
+        else:
+            basis = f"{self.source_url}\n{self.title}\n{self.text}"
         return sha256_text(basis)[:24]
 
     def finalize(self) -> "Record":
@@ -102,6 +137,17 @@ class Record:
     def from_dict(cls, d: dict[str, Any]) -> "Record":
         known = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in d.items() if k in known})
+
+    def add_evidence(self, validator: str, status: str, details: str = "") -> None:
+        """Attach a machine-readable verification evidence entry.
+
+        ``status`` is one of PASS | FAIL | NOT_RUN | INFO.
+        """
+        self.verification_evidence.append({
+            "validator": validator,
+            "status": status,
+            "details": details[:500],
+        })
 
 
 def record_from_json(line: str) -> Record:

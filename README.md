@@ -1,34 +1,42 @@
 # DATA FACTORY
 
-**Autonomous AI Dataset Creation Agent**
+**Autonomous, quality-first training-data factory — any subject, strict verification, honest reports.**
 
-DATA FACTORY turns a plain-English instruction into a real, verified dataset:
+DATA FACTORY turns a plain-English instruction into a real, verified, deduplicated dataset:
 
 ```
-"Create a 100 MB Python programming dataset containing beginner-to-advanced
- programming knowledge, source code, tutorials, questions, answers and examples"
+"Create a 500 MB Python dataset from beginner to advanced"
+"Create an Indian GK dataset in Hindi and English"
+"Create a world history question-answer dataset"
+"Create a C# dataset covering .NET, OOP and LINQ"
 ```
 
-…and independently plans the collection strategy, discovers permitted public
-sources, crawls/downloads them, extracts structure, cleans errors, verifies
-quality, and exports a sharded dataset with a full manifest — reporting only
-measured numbers (never padded, never faked).
+It plans the collection strategy, discovers permitted public sources, crawls/downloads
+them, extracts **structured training records** (not text blobs), cleans errors,
+detects duplicates, verifies quality with explicit evidence, and exports a
+sharded dataset with a reconciled manifest — reporting only measured numbers.
+Quality always beats target size: nothing unverified is ever silently labeled
+correct, and nothing is padded to hit a quota.
 
 ---
 
-## Features
+## What is new in v0.2 (quality & trust upgrade)
 
-| Area | What is implemented |
+| Area | Upgrade |
 |---|---|
-| **Autonomous collection** | Pluggable provider registry (PyPI, npm, GitHub, Hugging Face, Common Crawl, generic web crawl, docs crawl), search-engine seed discovery, sitemap expansion, recursive scope-limited crawling, async parallel downloads |
-| **Polite crawling** | robots.txt enforcement (per-host parser + cache), per-host token-bucket rate limits, honest User-Agent, retries with exponential backoff + jitter, response size caps — never bypasses auth/paywalls/anti-bot protection |
-| **Cleaning** | exact + MinHash near-duplicate detection (sqlite-backed, incremental), encoding corruption detection, malformed/gibberish detection, boilerplate & navigation removal, spam/link-stuffing detection, off-topic filtering, language/script gating, internal contradiction flagging (conservative — flags, never silently decides) |
-| **Verification** | `VERIFIED` / `INVALID` / `UNCERTAIN` per record with reasons; cross-source corroboration of fact sentences across independent hosts; primary-source provenance checks; no fact is ever rewritten or invented |
-| **Scale** | configurable targets (100 MB → 1 TB+), streaming stages, bounded queues (backpressure), disk-backed indexes, shard rotation, raw/extracted/cleaned/verified byte accounting |
-| **Reliability** | sqlite checkpoints, durable URL frontier, pause/resume (SIGINT/SIGTERM), crash recovery (requeue in-flight URLs), idempotent re-runs (processed-URL set), per-provider fault isolation |
-| **Monitoring** | live progress line (discovered/pages/stage sizes/record counts/dup+reject counts/speed/ETA/CPU/RAM/errors), `progress.jsonl`, final markdown report |
-| **Agent** | deterministic requirement parser + optional LLM refinement through **real function calling** (`list_providers`, `set_providers`, `set_provider_option`, `set_export_formats`, `get_progress`, `finish`) — the model never fakes web access; engines do the work |
-| **Export** | JSONL, JSON, CSV, TXT, Parquet + Hugging Face layout (`README.md` card, `dataset_info.json`, `splits.json`), manifest with SHA-256 checksums, license inventory, quality stats |
+| **Structured records** | Documents are split into typed records (`coding_qa`, `qa`, `code`, `docs_chunk`, `gk`, `math`, `mcq`, …) with fields (`instruction`, `code`, `explanation`, `question`, `answer`), validated against versioned schemas before export. `topic`/`subtopic` labels come from content — **never** the user prompt. |
+| **Quality states** | `VERIFIED` / `LIKELY` / `UNCERTAIN` / `INVALID` (=REJECTED) / `NOT_RUN` with per-decision reason codes and machine-readable `verification_evidence`. |
+| **Strict mode** | `--quality strict` exports **only VERIFIED records** (single acceptance gate + license policy + schema validation). Quarantined records are counted with reasons, never silently dropped. |
+| **Code verification** | Python: AST syntax checks + conservative undefined-name scan (always); optional sandboxed execution in a resource-limited subprocess (`RLIMIT_CPU/AS/NPROC`, isolated `-I -S` interpreter) — untrusted code never runs in-process. Other languages: honest `NOT_RUN` unless the optional `tree-sitter` extra is installed. |
+| **Multi-stage dedup** | exact content hash → normalized-text hash → task-content keys (instruction+code / question+answer) → MinHash+LSH near-dup → final export pass. Duplicate clusters carry `duplicate_of` provenance. Different *valid* solutions are preserved, not merged. |
+| **Contamination filter** | dataset cards, model cards, benchmark ads, promotional/SEO text and keyword stuffing are rejected with conservative multi-signal evidence. |
+| **Trustworthy counters** | one authoritative metrics registry with per-stage ledgers and arithmetic invariants (`in == accepted+rejected+quarantined+skipped`); the final export is **recounted from the actual files** and compared to the ledger before the manifest is written. `metrics.json` (atomic + checksummed) ships with every export. |
+| **GitHub archive fix** | repo tarballs stream to disk, gzip completeness is verified (the historical `EOFError: Compressed file ended before the end-of-stream marker was reached` is now a reported, retried, degraded path), extraction is sandboxed (path traversal / symlink / size caps), and archives are cached content-addressed. |
+| **License hygiene** | SPDX normalization (exact ids, name forms, compound expressions, license-text fingerprints), family classification (permissive/copyleft/non-commercial/unknown), strict quarantine for unknown licenses, license report per export. |
+| **Secrets safety** | API keys/tokens/private keys found in content are redacted before export and flagged; `.env.example` documents every variable as a placeholder. |
+| **Storage** | retention policy deletes raw/intermediate stages after a successful export (`--keep-raw` / `--keep-intermediate` to override), content-addressed cache with hard budget + LRU eviction, `cleanup` command, disk-headroom guard before a run starts. |
+| **New CLI** | `inspect` (recount export files, schema-validate, storage by stage), `validate --input x.jsonl --strict`, `cleanup`, `benchmark --profile {standard,fast,strict}`, plus `--quality`, `--language hi,en`, `--region IN`, `--adapter chat|instruction_io` on `run`. |
+| **New provider** | `local` — offline collection from user-provided files/directories (include/exclude globs, size caps). |
 
 ---
 
@@ -41,6 +49,7 @@ git clone <repo-url> Data-factory-
 cd Data-factory-
 pip install -r requirements.txt      # httpx, beautifulsoup4, lxml, PyYAML
 pip install pyarrow                  # optional: parquet export
+pip install tree-sitter-languages    # optional: syntax checks for non-Python code
 pip install -e .                     # installs the `datafactory` command
 ```
 
@@ -48,7 +57,7 @@ For development:
 
 ```bash
 pip install pytest pytest-asyncio
-pytest tests/ -q                     # 83 tests, no external network needed
+pytest tests/ -q                     # 126 tests, no external network needed
 ```
 
 ---
@@ -63,23 +72,49 @@ datafactory init --path config/default.yaml
 datafactory providers
 
 # 3. run a job
-datafactory run "Create a 500 MB Python programming dataset" --target-size "500 MB"
+datafactory run "Create a 500 MB Python programming dataset" \
+    --target-size "500 MB" --quality strict
 
-# watch progress, then inspect results
+# inspect / validate / clean up afterwards
+datafactory inspect --workdir workdir
+datafactory validate --input workdir/export/<dataset>/data-00000.jsonl --strict
+datafactory cleanup --workdir workdir --safe
+
+# watch progress, then read the report
 datafactory status --workdir workdir
 datafactory report --workdir workdir
 ```
 
-Pause any running job with **Ctrl+C** (SIGINT) — it checkpoints and exits.
-Resume later:
+More real commands:
 
 ```bash
-datafactory resume --workdir workdir
+datafactory run "Create an Indian GK dataset in Hindi and English" \
+    --language hi,en --region IN --target-size "200 MB"
+datafactory run "Create a C# dataset covering .NET, OOP, LINQ and debugging" \
+    --quality strict --target-size "300 MB"
+datafactory run "Build a mixed instruction dataset" --adapter chat     # fine-tuning format
+datafactory run "Collect from local files" --provider local \
+    --workdir local-job          # set collect.cache_dir/provider paths in config
 ```
 
-### Demonstration
+Pause any running job with **Ctrl+C** (SIGINT) — it checkpoints and exits.
+Resume later with `datafactory resume --workdir workdir`.
 
-A complete, real-source demonstration is included:
+### Quality profiles
+
+| Profile | Final export contains | Early filters | Strict guarantee |
+|---|---|---|---|
+| `strict` | **VERIFIED only** (schema-valid, license known) | full suite | yes — quarantine with reasons |
+| `balanced` (default) | VERIFIED + LIKELY | full suite | fast mode never weakens the gate |
+| `fast` | VERIFIED + LIKELY (same gate as balanced) | cheaper (no contradiction scan, 32-perm MinHash) | acceptance unchanged |
+
+`fast` only makes early filters cheaper — **it never silently weakens the final
+acceptance policy**. If a requested dataset type cannot be fully verified
+automatically (e.g. code in languages without a parser), those records are
+marked `NOT_RUN`/`LIKELY` and strict mode quarantines them instead of
+pretending they were verified.
+
+### Demonstration (real sources)
 
 ```bash
 datafactory run \
@@ -88,27 +123,34 @@ programming knowledge, source code, tutorials, questions, answers and examples" 
   --config config/demo.yaml
 ```
 
-It collects from the **PyPI JSON API**, the **GitHub REST API** (search +
-READMEs) and the **npm registry** — all public, documented, permitted APIs —
-cleans/verifies the data and writes `workdir-demo/export/…` with a manifest.
+It collects from the **PyPI JSON API** and the **GitHub REST API** — public,
+documented, permitted APIs — then cleans/verifies/exports with a manifest.
 
-**Recorded result** (2 CPU / 3.8 GB RAM sandbox, ~10 min wall time):
+**Recorded v0.2 strict run** (2-CPU / 3.8 GB sandbox, 131 s wall time,
+live network with polite rate limits):
 
 ```
-raw 198.03 MB → extracted 165.78 MB → cleaned 105.17 MB → verified 105.45 MB
-exported: 102.30 MB JSONL (target 100 MB — reached) + 34.21 MB Parquet
-records: 7,706  |  rejected: 1,749  |  VERIFIED 6,811 (337 corroborated)
-sources: pypi 4,221 · npm 2,399 · github 1,086  |  SHA-256 manifest verified
+raw 1.9 MB → extracted → cleaned → verified
+strict export: 373 records, 903.49 KB — all VERIFIED, 0 malformed lines
+ledger == writer count == file recount (reconciled=true)
+invariants OK (per-stage in == accepted + rejected + quarantined + skipped)
 ```
 
-See [`demos/`](demos/) for the full reports of all three recorded runs
-(smoke, pause/resume, 100 MB main demo).
+**Recorded v0.2 balanced run** (2-CPU sandbox, 59 s wall time):
+
+```
+export: 875 records, 1.86 MB | VERIFIED 381, LIKELY 494, quarantined 32
+record types: coding_qa 483, docs_chunk 288, code 101, qa 3
+licenses (normalized): MIT 330+104, Apache-2.0 157, BSD-3-Clause 17, unknown 107
+```
+
+See [`BENCHMARKS.md`](BENCHMARKS.md) for reproducible local benchmark numbers
+and [`demos/`](demos/) for the archived v0.1 reports.
 
 > **Environment note:** the build sandbox only allows egress to PyPI, GitHub
-> and npm, so the demo uses those sources. Every provider (web crawl, search
-> engines, Common Crawl, Hugging Face) is fully implemented and activates
-> automatically when its hosts are reachable; unreachable sources degrade
-> gracefully and are reported instead of failing the job.
+> and npm, so recorded runs use those sources. Every other provider (web
+> crawl, search engines, Common Crawl, Hugging Face, local files) is fully
+> implemented and activates automatically when its hosts are reachable.
 
 ---
 
@@ -116,113 +158,112 @@ See [`demos/`](demos/) for the full reports of all three recorded runs
 
 ```
 instruction ──► planner (deterministic parse; optional LLM tool-call refinement)
-                    │  Plan: topic · type · target size · providers · formats
+                    │  Plan: topic label · type · subtopics · providers · policy
                     ▼
 ┌────────────────── ORCHESTRATOR (async, checkpointed) ──────────────────┐
-│                                                                        │
-│  provider tasks (pypi│npm│github│hf│cc│docs│web) ──► bounded queue      │
-│        │                                              │ backpressure   │
-│        ▼                                              ▼                │
-│   raw stage ◄── download (AsyncFetcher: robots, rate-limit, retries)   │
-│        │                                                               │
+│  provider tasks (pypi│npm│github│hf│cc│docs│web│local) ─► bounded queue │
+│        │                                               │ backpressure  │
+│        ▼                                               ▼               │
+│   raw stage ◄── download (robots, rate-limit, retries, byte caps)      │
 │        ▼  extract (readability-lite HTML / JSON API / markdown)        │
 │   extracted stage                                                      │
-│        │                                                               │
-│        ▼  clean batches (dedup LSH · encoding · spam · boilerplate …)  │
+│        ▼  clean batches (dedup LSH · encoding · spam · contamination…) │
+│        ▼  structure (documents → typed records + topic labels)         │
 │   cleaned stage  +  rejected store  +  corroboration index (sqlite)    │
-│        │                                                               │
-│        ▼  verify (VERIFIED/INVALID/UNCERTAIN, cross-source evidence)   │
+│        ▼  verify (verdicts + evidence; code checks; corroboration)     │
 │   verified stage                                                       │
-│        │                                                               │
-│        ▼  export writers (jsonl/json/csv/txt/parquet, sharded)         │
-│   export/<name>/{data-*, manifest.json, hf/}                           │
+│        ▼  export (policy gate + schema validation + final dedup pass)  │
+│        ▼  recount files → reconcile ledger → metrics.json + manifest   │
+│   export/<name>/{data-*, metrics.json, manifest.json, hf/}             │
 └────────────────────────────────────────────────────────────────────────┘
          ▲
          └── JobState (sqlite): phase · counters · frontier · provider
              cursors · processed URLs · events  → pause/resume/recovery
 ```
 
-Module layout (no giant single file — each concern is isolated and
-independently upgradeable):
+Module layout (each concern isolated and independently upgradeable):
 
 ```
 datafactory/
-├── cli.py                 # run · resume · status · report · providers · init
+├── cli.py                 # run · resume · status · report · inspect · validate
+│                          # benchmark · cleanup · providers · init
+├── benchmark.py           # reproducible local benchmark (no network)
+├── schemas.py             # versioned record-type schemas + validation + adapters
+├── licensing.py           # SPDX normalization + family classification
 ├── config.py              # layered config: defaults → YAML → env → CLI
-├── records.py             # canonical Record schema (provenance + quality)
-├── util.py                # size parsing, hashing, rates, chunking
-├── agent/
-│   ├── planner.py         # instruction → Plan (types, sizes, providers)
-│   ├── llm.py             # OpenAI-compatible + Ollama backends (optional)
-│   ├── tools.py           # real function-calling tool schemas + executor
-│   └── orchestrator.py    # the pipeline engine (checkpointed, async)
-├── discovery/
-│   ├── base.py            # SourceProvider ABC + registry + topic utils
-│   ├── search.py          # pluggable search engines (DDG/searx/Bing)
-│   └── providers/         # pypi · npm · github · huggingface · commoncrawl
-│                          # docs · web
-├── collect/
-│   ├── fetcher.py         # the single HTTP gateway (polite + resilient)
-│   ├── ratelimit.py       # per-host token buckets
-│   ├── robots.py          # async robots.txt cache
-│   ├── crawler.py         # frontier-driven scope-limited crawler
-│   ├── sitemap.py         # sitemap/robots-sitemap discovery
-│   └── archive.py         # Common Crawl CDX + ranged WARC downloads
-├── extract/               # HTML readability · JSON-LD · API normalization
-├── clean/                 # pipeline · dedup (MinHash LSH) · quality checks
-├── quality/               # verification engine + summaries
-├── storage/               # stage writers · JobState/checkpoints · monitor
-├── export/                # writers · manifest (checksums) · HF layout
-└── report/                # live progress + markdown report builder
+├── records.py             # canonical Record (typed fields + quality states)
+├── agent/                 # planner · llm (optional) · tools · orchestrator
+├── discovery/             # provider registry: pypi npm github hf cc docs web local
+├── collect/               # fetcher · ratelimit · robots · crawler · sitemap
+│                          # archive_safe (streaming + sandboxed extraction)
+├── extract/               # html readability · JSON APIs · structuring (typed records)
+├── clean/                 # pipeline · dedup (MinHash LSH + task keys) · quality checks
+├── quality/               # verifier · code_verify (AST + sandbox) · policy (profiles)
+├── storage/               # stage writers · checkpoint · cache (content-addressed)
+├── export/                # writers (canonical + adapters) · manifest (reconciled)
+└── report/                # live progress · markdown report · metrics · inspect
 ```
 
-Design details: [`docs/architecture.md`](docs/architecture.md)
-Configuration reference: [`docs/configuration.md`](docs/configuration.md)
+Design details: [`docs/architecture.md`](docs/architecture.md) ·
+Configuration reference: [`docs/configuration.md`](docs/configuration.md) ·
+Benchmarks: [`BENCHMARKS.md`](BENCHMARKS.md) ·
+Changelog: [`CHANGELOG.md`](CHANGELOG.md) ·
+Third-party notices: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
 ---
 
-## Dataset types
+## Regression guarantees
+
+Every defect observed in the original engine's 10 MB run has a dedicated
+regression test (`tests/test_regression_known_issues.py`):
+
+| # | Historical defect | Fix + test |
+|---|---|---|
+| R1 | Hugging Face dataset-card text leaked into the dataset | `check_contamination` (multi-signal, conservative); genuine technical READMEs are kept |
+| R2 | Two near-duplicate linked-list reversals both exported | task-content dedup keys + MinHash near-dup on structured children; different valid algorithms preserved |
+| R3 | instruction/code/explanation embedded in one `content` string | typed records with validated `fields` |
+| R4 | `topic` repeated the whole user prompt | content-derived short topic labels; prompt stays in job metadata |
+| R5 | GitHub provider crashed with `EOFError` on truncated archives | streaming download + gzip trailer validation + safe retry + README-API fallback (tested against a live truncated server) |
+| R6 | Report totals disagreed (973 vs 3; 671 vs 554) | single metrics registry, arithmetic invariants, file recount reconciliation (asserted in tests) |
+| R7 | Non-VERIFIED records entered VERIFIED exports | strict profile = single acceptance gate (tested end-to-end) |
+| R8 | License-unknown records marked VERIFIED | verifier caps at LIKELY; strict policy quarantines `license_unknown` |
+
+---
+
+## Dataset types & schemas
 
 `programming` · `qa` · `instruction` · `conversational` · `reasoning` ·
-`educational` · `math_science` · `technical_docs` · `general`
+`educational` · `math_science` · `technical_docs` · `gk` · `general`
 
 Detected automatically from the instruction (see `datafactory/agent/planner.py`).
 Language keywords (`python`, `c#`, `javascript`, `c++`, …) steer both source
-selection and relevance filtering.
+selection and relevance filtering. Each record carries `record_type`,
+`schema_version`, structured `fields`, `topic`/`subtopic`, `difficulty`,
+`language`, `region`, license and full provenance. Export adapters convert to
+`chat` messages or `instruction/input/output` without mixing provenance into
+model-facing text.
 
-Original collected records carry `origin: collected`. Synthetic training
-examples (when generated by an external LLM step) must be labeled
-`origin: synthetic` — the export schema has a dedicated field and the two
-are never mixed unlabeled.
-
-## Export & manifest
+Example exported record (canonical v2 schema):
 
 ```jsonc
-// export/<dataset>/manifest.json
 {
-  "dataset_name": "...", "topic": "...", "target_size": "100 MB",
-  "actual_sizes": { "raw_bytes": …, "extracted_bytes": …,
-                    "cleaned_bytes": …, "verified_bytes": …,
-                    "exported_bytes": …, "primary_format": "jsonl" },
-  "records": { "raw": …, "extracted": …, "cleaned": …, "exported": …,
-               "target_reached": true },
-  "quality": { "verification": { "verified": …, "uncertain": …,
-                                 "invalid": …, "corroborated": … },
-               "rejected_records": …, "uncertain_records": … },
-  "sources": { "by_provider": { "pypi": …, "github": … } },
-  "licenses": { "MIT": …, "unknown": … },
-  "file_checksums_sha256": { "data-00000.jsonl": "…" },
-  "extra": { "provider_results": {…}, "counters": {…}, "errors": […] }
+  "id": "9f2c…", "record_type": "coding_qa", "schema_version": "2.0",
+  "text": "…(canonical combined content)…",
+  "fields": { "instruction": "How to reverse a linked list…",
+              "code": "def reverse_list(head): …",
+              "code_language": "python", "explanation": "…" },
+  "topic": "How to reverse a linked list", "subtopic": "",
+  "difficulty": "intermediate", "language": "en",
+  "source_url": "https://…", "source_provider": "github",
+  "license": "MIT", "verdict": "VERIFIED",
+  "verdict_reasons": ["primary_source_complete_provenance"],
+  "verification_evidence": [{"validator": "syntax_check", "status": "PASS", …}]
 }
 ```
 
-Every exported record keeps `source_url`, `source_provider`, `license`,
-`collected_at`, `verdict` + reasons, and `quality_scores`.
-
-If the target size cannot be reached, the run still finishes successfully
-and the report states the **actual** size plus the measured reason
-(sources exhausted, rate limits, network unreachable, budgets hit) — the
-system never pads with duplicates or filler text.
+If the target size cannot be reached, the run still finishes successfully and
+the report states the **actual** size plus the measured reason — the system
+never pads with duplicates or filler text.
 
 ---
 
@@ -233,17 +274,20 @@ Layered: built-in defaults → `config/*.yaml` → environment
 
 | Key | Default | Meaning |
 |---|---|---|
+| `quality_profile` | `balanced` | `strict` exports VERIFIED only |
 | `target_size` | `100 MB` | collection stops when **cleaned** bytes reach it |
 | `collect.max_raw_bytes` | `20 GB` | hard disk-safety ceiling |
-| `collect.batch_size` | `200` | records per cleaning batch |
-| `collect.queue_size` | `500` | inter-stage backpressure bound |
-| `network.per_host_rps` | `2.0` | polite per-host rate limit |
-| `network.respect_robots` | `true` | robots.txt enforcement |
-| `crawl.max_depth` / `concurrency` | `2` / `8` | crawl scope & parallelism |
+| `collect.max_cache_bytes` | `2 GB` | content-addressed cache budget |
+| `retention.keep_raw` | `false` | keep raw stage after successful export |
 | `quality.near_dup_threshold` | `0.85` | MinHash Jaccard duplicate bar |
+| `quality.code_verification` | `true` | static code checks |
+| `quality.execute_code_tests` | `false` | opt-in sandboxed execution |
 | `quality.min_relevance` | `0.03` | topic-overlap floor |
-| `export.formats` | `[jsonl]` | any of jsonl/json/csv/txt/parquet |
-| `llm.enabled` | `false` | enable LLM plan refinement (optional) |
+| `export.formats` | `[jsonl]` | jsonl/json/csv/txt/parquet |
+| `export.adapter_format` | `""` | `""` \| `chat` \| `instruction_io` |
+| `languages` / `region` | `""` | natural-language scope / regional context (e.g. `hi,en`, `IN`) |
+| `network.per_host_rps` | `2.0` | polite per-host rate limit |
+| `llm.enabled` | `false` | optional LLM plan refinement |
 
 See [`docs/configuration.md`](docs/configuration.md) for the full list.
 
@@ -256,38 +300,41 @@ real tool calls:
 llm:
   enabled: true
   provider: openai_compat     # or: ollama
-  base_url: http://localhost:11434/v1   # any OpenAI-compatible endpoint
+  base_url: http://localhost:11434/v1
   model: qwen2.5:14b
   api_key_env: DATAFACTORY_API_KEY
 ```
 
 The model only touches the *plan* through implemented tools — crawling,
-cleaning, storage and verification are ordinary code.
+cleaning, storage and verification are ordinary code. An LLM is never the sole
+correctness gate for records.
 
 ## Compliance & ethics
 
 - Honors `robots.txt` (on by default), per-host rate limits and crawl delays
 - Uses documented public APIs only; never authenticates as a user, never
   bypasses paywalls, CAPTCHAs or anti-bot controls
-- Records licensing metadata per source when available; unknown licenses are
-  labeled `unknown`, not guessed
-- Content is used as *dataset records with attribution* — keep `source_url`
-  and `license` fields with any published derivative
+- Licenses normalized to SPDX; **unknown licenses are quarantined by default
+  in strict mode**, not guessed; license family report included per export
+- Secrets (API keys, tokens, private keys) are detected and redacted before
+  export; never printed to logs; `.env.example` contains placeholders only
+- Downloaded content is treated as untrusted *data*: prompt-injection-safe
+  processing, no instructions from content are followed, untrusted code runs
+  only in a resource-limited sandbox (or not at all)
 - You are responsible for complying with the terms of the sources you enable
 
 ## Tests
 
 ```bash
-pytest tests/ -q            # unit + integration (local HTTP fixture site)
-pytest tests/ -q -m network # (optional) live-network checks
+pytest tests/ -q            # 126 tests: unit + integration (local HTTP fixtures)
 ```
 
-Covered: size parsing, config layering, stage writer rotation/resume,
-frontier/checkpoint recovery, dedup (exact + near), every cleaning check,
-verification verdicts + corroboration, HTML/JSON extraction, all export
-formats + manifest + HF layout, planner/tool-calling, crawler/robots/sitemap
-against a local server, and full end-to-end pipeline runs including
-budget-stop and idempotent resume.
+Covered: all regression cases (R1–R8), structured extraction, code
+verification + sandbox, schemas + adapters, quality policy gates, metrics
+invariants + file reconciliation, archive safety (truncation, traversal,
+symlinks, checksums), content-addressed cache, local provider, benchmark
+consistency, retention cleanup, resume idempotence, crawler/robots/sitemap
+against a local server, and full pipeline runs including budget-stop.
 
 ## License
 

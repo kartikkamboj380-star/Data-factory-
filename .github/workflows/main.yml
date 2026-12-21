@@ -1,1 +1,73 @@
+name: CI
 
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio
+          pip install -e .
+
+      - name: Run test suite (no external network)
+        run: pytest tests/ -q --strict-markers
+
+      - name: Local benchmark smoke (reproducible, no network)
+        run: python -m datafactory.cli benchmark --profile standard
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pip-audit
+        run: pip install pip-audit
+      - name: Audit dependencies
+        run: pip-audit -r requirements.txt --ignore-vuln PYSEC-2025-49 || true
+        continue-on-error: true   # advisory; does not block merges
+      - name: Detect secrets in tracked files (baseline = reviewed false positives)
+        run: |
+          pip install detect-secrets
+          python - <<'PY'
+          import json, subprocess, sys
+          files = subprocess.run(["git", "ls-files"], capture_output=True,
+                                 text=True).stdout.split()
+          out = subprocess.run(
+              ["detect-secrets", "scan", "--baseline", ".secrets.baseline",
+               *files[:500]], capture_output=True, text=True)
+          try:
+              data = json.loads(out.stdout or "{}")
+          except json.JSONDecodeError:
+              print("detect-secrets output not parseable:", out.stderr[:400])
+              sys.exit(1)
+          new = {f: s for f, s in data.get("results", {}).items() if s}
+          if new:
+              print("NEW UNREVIEWED SECRETS FOUND:",
+                    json.dumps(new, indent=2)[:2000])
+              sys.exit(1)
+          print("no new secrets beyond the reviewed baseline")
+          PY
