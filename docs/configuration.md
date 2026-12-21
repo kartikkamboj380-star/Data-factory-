@@ -8,7 +8,9 @@ Configuration is layered (later wins):
 3. environment variables `DATAFACTORY_<SECTION>__<KEY>=value`
    (e.g. `DATAFACTORY_NETWORK__PER_HOST_RPS=4`)
 4. CLI flags (`--target-size`, `--provider`, `--format`, `--concurrency`,
-   `--workdir`, `--log-level`, `--no-robots`)
+   `--workdir`, `--log-level`, `--no-robots`, `--quality`, `--language`,
+   `--region`, `--keep-raw`, `--keep-intermediate`, `--cache-dir`,
+   `--max-cache-size`, `--adapter`)
 
 Write a starter file with:
 
@@ -30,6 +32,9 @@ datafactory init --path config/default.yaml
 | `log_level` | str | `INFO` | DEBUG/INFO/WARNING/ERROR |
 | `providers` | list | `[]` | force providers (bypasses planner choice) |
 | `provider_options` | dict | `{}` | per-provider options (see below) |
+| `quality_profile` | str | `balanced` | `strict` / `balanced` / `fast` export gate |
+| `languages` | str | `""` | natural-language scope, e.g. `hi,en` (script gate) |
+| `region` | str | `""` | regional context, e.g. `IN` for India-focused datasets |
 
 ## `network`
 
@@ -158,3 +163,47 @@ export DATAFACTORY_NETWORK__PER_HOST_RPS=4
 export DATAFACTORY_NETWORK__RESPECT_ROBOTS=true
 export DATAFACTORY_EXPORT__FORMATS="jsonl,parquet"
 ```
+
+
+## `retention`
+
+| key | default | notes |
+|---|---|---|
+| `keep_raw` | `false` | keep `stages/raw` after a successful export |
+| `keep_intermediate` | `false` | keep `stages/extracted`, `stages/cleaned`, `stages/rejected` |
+| `delete_workdir_on_success` | `false` | reserved (not yet implemented) |
+
+The verified stage and the export directory are always kept. Cleanup also
+works ad hoc: `datafactory cleanup --workdir workdir [--all]`.
+
+## `collect` additions
+
+| key | default | notes |
+|---|---|---|
+| `cache_dir` | `""` | content-addressed cache root; empty = `<workdir>/cache` |
+| `max_cache_bytes` | `2 GB` | hard budget; oldest entries evicted first |
+
+## `quality` additions
+
+| key | default | notes |
+|---|---|---|
+| `code_verification` | `true` | static syntax checks for code records (Python AST; optional tree-sitter) |
+| `execute_code_tests` | `false` | opt-in sandboxed subprocess execution of Python code |
+
+## `export` additions
+
+| key | default | notes |
+|---|---|---|
+| `adapter_format` | `""` | `""` canonical v2 schema, `chat`, or `instruction_io` |
+
+## Provider options of note
+
+| provider | option | default | meaning |
+|---|---|---|---|
+| `github` | `fetch_archives` | `false` | also collect repo tarballs (streamed, verified, cached) |
+| `github` | `archive_max_repos` | `0` | how many repos to fetch as archives |
+| `github` | `archive_max_bytes` | `64 MB` | per-archive download cap |
+| `github` | `archive_max_files` / `archive_max_total` | `2000` / `32 MB` | extraction caps |
+| `local` | `paths` | `[]` | files/directories to read (offline) |
+| `local` | `include` / `exclude` | `[]` | glob filters on file names |
+| `local` | `license` | `""` | license to attribute to local files |

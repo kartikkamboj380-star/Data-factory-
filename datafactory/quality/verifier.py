@@ -31,6 +31,7 @@ from typing import Any, Iterable, Iterator
 from ..clean.quality_checks import sentence_facts
 from ..config import QualityConfig
 from ..records import Record
+from . import code_verify
 
 log = logging.getLogger("datafactory.verify")
 
@@ -48,8 +49,10 @@ def _sentence_hash(sentence: str) -> str:
 class VerificationSummary:
     total: int = 0
     verified: int = 0
+    likely: int = 0
     invalid: int = 0
     uncertain: int = 0
+    not_run: int = 0
     corroborated: int = 0
     reasons: Counter = field(default_factory=Counter)
     by_provider: dict[str, Counter] = field(default_factory=dict)
@@ -58,8 +61,10 @@ class VerificationSummary:
         return {
             "total": self.total,
             "verified": self.verified,
+            "likely": self.likely,
             "invalid": self.invalid,
             "uncertain": self.uncertain,
+            "not_run": self.not_run,
             "corroborated": self.corroborated,
             "reasons": dict(self.reasons.most_common(30)),
             "by_provider": {k: dict(v) for k, v in self.by_provider.items()},
@@ -119,7 +124,15 @@ class Verifier:
 
     # ------------------------------------------------------------- pass 2
     def verify_one(self, rec: Record) -> Record:
-        """Assign a verdict + reasons to a single record (never mutates text)."""
+        """Assign a verdict + reasons to a single record (never mutates text).
+
+        Verdicts: VERIFIED (all checks + evidence), LIKELY (strong but
+        incomplete — e.g. a syntactically valid code record with an
+        unverifiable language, or a primary source without a license),
+        UNCERTAIN (insufficient/conflicting evidence -> quarantine),
+        INVALID (demonstrably broken), NOT_RUN handled as a LIKELY cap when a
+        mandatory validator could not run.
+        """
         reasons: list[str] = []
 
         # ---- INVALID: demonstrable breakage
@@ -132,6 +145,28 @@ class Verifier:
             return self._verdict(rec, "INVALID", rec.verdict_reasons)
         if rec.checks.get("reject_reasons"):
             return self._verdict(rec, "INVALID", rec.checks["reject_reasons"])
+
+        # ---- code verification (syntax is mandatory evidence for code)
+        cap = ""          # highest allowed verdict ("": no cap)
+        if self.cfg.code_verification and rec.record_type in (
+                "code", "coding_qa", "code_completion"):
+            evidence = code_verify.verify_code_record(
+                rec, allow_execution=self.cfg.execute_code_tests)
+            syntax = next((e for e in evidence
+                           if e["validator"] == "syntax_check"), None)
+            if syntax:
+                if syntax["status"] == "FAIL":
+                    return self._verdict(
+                        rec, "INVALID",
+                        ["code_syntax_error"] + [syntax["details"]])
+                if syntax["status"] == "WARN":
+                    cap = "LIKELY"
+                    reasons.append("static_warnings:" +
+                                   syntax["details"][:120])
+                elif syntax["status"] == "NOT_RUN":
+                    cap = "LIKELY"
+                    reasons.append("validator_not_run:" +
+                                   syntax["details"][:120])
 
         # ---- corroboration (independent sources)
         others = self.corroborated_hosts(rec)
@@ -155,22 +190,24 @@ class Verifier:
             reasons.append(
                 "corroborated_by:" + ",".join(sorted(others)[:5]))
 
+        def _finish(verdict: str, all_reasons: list[str]) -> Record:
+            if cap and verdict == "VERIFIED":
+                return self._verdict(rec, cap, all_reasons)
+            return self._verdict(rec, verdict, all_reasons)
+
         if contradiction and not corroborated:
-            return self._verdict(rec, "UNCERTAIN",
-                                 reasons + ["conflicting_evidence"])
+            return _finish("UNCERTAIN", reasons + ["conflicting_evidence"])
         if corroborated:
-            return self._verdict(rec, "VERIFIED", reasons)
+            return _finish("VERIFIED", reasons)
         if primary_source and rec.license:
             # primary source document with license + complete provenance
-            return self._verdict(rec, "VERIFIED",
-                                 reasons + ["primary_source_complete_provenance"])
+            return _finish("VERIFIED",
+                           reasons + ["primary_source_complete_provenance"])
         if primary_source:
-            return self._verdict(rec, "UNCERTAIN",
-                                 reasons + ["primary_source_no_license"])
+            return _finish("LIKELY", reasons + ["primary_source_no_license"])
         if has_provenance:
-            return self._verdict(rec, "UNCERTAIN",
-                                 reasons + ["insufficient_evidence"])
-        return self._verdict(rec, "UNCERTAIN", reasons + ["missing_provenance"])
+            return _finish("LIKELY", reasons + ["insufficient_evidence"])
+        return _finish("UNCERTAIN", reasons + ["missing_provenance"])
 
     def verify(self, records: Iterable[Record]) -> Iterator[Record]:
         """Pass 2: stream records with verdicts attached."""
@@ -188,8 +225,12 @@ class Verifier:
             self.summary.verified += 1
             if any(r.startswith("corroborated_by") for r in reasons):
                 self.summary.corroborated += 1
+        elif verdict == "LIKELY":
+            self.summary.likely += 1
         elif verdict == "INVALID":
             self.summary.invalid += 1
+        elif verdict == "NOT_RUN":
+            self.summary.not_run += 1
         else:
             self.summary.uncertain += 1
         for r in reasons:

@@ -10,3 +10,4 @@ workdir-*/
 .venv/
 dist/
 build/
+.env

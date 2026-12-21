@@ -235,11 +235,12 @@ class Crawler:
             ctype = result.content_type.lower()
             if "html" in ctype or result.body[:200].lstrip()[:1] == b"<":
                 links = extract_links(result.text, result.final_url or url)
-                new = [l for l in links if self.scope.allows(l, depth + 1)]
+                new = [ln for ln in links
+                       if self.scope.allows(ln, depth + 1)]
                 if new and depth < self.cfg.max_depth:
                     self.frontier.frontier_add(
-                        [(l, item.get("provider", "web"), depth + 1, {})
-                         for l in new])
+                        [(ln, item.get("provider", "web"), depth + 1, {})
+                         for ln in new])
             if self.on_page:
                 await self.on_page(PageEvent(result=result, depth=depth,
                                              links=links, claimed_url=url))

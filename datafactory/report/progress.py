@@ -73,6 +73,8 @@ class ProgressReporter:
         res = orch.monitor.snapshot()
         frontier = state.frontier_counts()
         errors = len(orch.errors)
+        dup_rej = (counters.get('clean_reject:duplicate_exact', 0)
+                   + counters.get('clean_reject:duplicate_near', 0))
         parts = [
             f"[{now_iso()}]",
             f"phase={state.get_phase()}",
@@ -87,7 +89,7 @@ class ProgressReporter:
             f"/{counters.get('extracted_records', 0)}"
             f"/{counters.get('cleaned_records', 0)}"
             f"/{counters.get('verified_records', 0)}",
-            f"dup_rej={counters.get('clean_reject:duplicate_exact', 0) + counters.get('clean_reject:duplicate_near', 0)}",
+            f"dup_rej={dup_rej}",
             f"rejected={counters.get('clean_rejected', 0)}",
             f"frontier(p/d/f)={frontier.get('pending', 0)}"
             f"/{frontier.get('done', 0)}/{frontier.get('failed', 0)}",
@@ -175,15 +177,38 @@ def build_report_markdown(workdir: Path, manifest: dict[str, Any] | None = None
         f"- exported: {manifest.get('records', {}).get('exported', 0)}",
         f"- rejected during cleaning: "
         f"{quality.get('rejected_records', 0)}",
+        f"- quarantined at export: "
+        f"{manifest.get('records', {}).get('quarantined', 0)}",
+        f"- by record type: "
+        f"{manifest.get('records', {}).get('by_record_type', {})}",
         f"- verification: VERIFIED={ver.get('verified', 0)}, "
-        f"UNCERTAIN={ver.get('uncertain', 0)}, "
-        f"INVALID={ver.get('invalid', 0)}",
+        f"LIKELY={ver.get('likely', 0)}, UNCERTAIN={ver.get('uncertain', 0)}, "
+        f"INVALID={ver.get('invalid', 0)}, NOT_RUN={ver.get('not_run', 0)}",
         f"- corroborated across sources: {ver.get('corroborated', 0)}",
         "",
         "## Sources",
         "",
         f"- providers: {sources.get('by_provider', {})}",
         f"- distinct providers used: {sources.get('distinct_hosts', 0)}",
+        "",
+        "## Trust & reconciliation",
+        "",
+    ]
+    metrics = (extra.get("metrics") or {})
+    recon = (extra.get("reconciliation") or {})
+    policy = (extra.get("quality_policy") or {})
+    lines += [
+        f"- quality profile: **{policy.get('name', 'balanced')}** "
+        f"(allowed verdicts: {policy.get('allowed_verdicts', [])})",
+        f"- export ledger: {recon.get('ledger_records', '?')} records; "
+        f"recounted from files: {recon.get('recounted_records', '?')}; "
+        f"match: **{'yes' if recon.get('matches') else 'NO'}**",
+        f"- malformed lines found during recount: "
+        f"{recon.get('malformed_lines', '?')}",
+        f"- metric invariants (in == accepted + rejected + quarantined + "
+        f"skipped per stage): "
+        f"**{'OK' if metrics.get('invariants_ok') else 'VIOLATED'}**",
+        f"- cache: {json.dumps(extra.get('cache', {}))}",
         "",
         "## Licenses",
         "",

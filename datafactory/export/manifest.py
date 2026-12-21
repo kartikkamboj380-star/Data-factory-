@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..licensing import license_family
 from ..records import Record
 from ..util import file_sha256, human_size, now_iso
 
@@ -75,6 +76,11 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
             "cleaned": stage_stats.get("cleaned", {}).get("records", 0),
             "verified_stage": stage_stats.get("verified", {}).get("records", 0),
             "exported": exported_records,
+            # ledger counts (authoritative Metrics); reconciliation proves
+            # these agree with a recount of the actual files
+            "exported_ledger": record_counts.get("exported", exported_records),
+            "quarantined": record_counts.get("quarantined", 0),
+            "by_record_type": record_counts.get("by_type", {}),
             "target_reached": primary_bytes >= stage_stats.get(
                 "target_bytes", 0),
         },
@@ -83,6 +89,8 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
             "cleaning": cleaning_stats,
             "rejected_records": cleaning_stats.get("rejected", 0),
             "uncertain_records": verification.get("uncertain", 0),
+            "likely_records": verification.get("likely", 0),
+            "not_run_records": verification.get("not_run", 0),
             "verified_records": verification.get("verified", 0),
             "invalid_records": verification.get("invalid", 0),
         },
@@ -92,6 +100,8 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
                                        key=lambda kv: -kv[1])),
         },
         "licenses": licenses,
+        "license_families": {
+            lic: license_family(lic) for lic in list(licenses)[:50]},
         "files": export_files,
         "file_checksums_sha256": checksums,
         "splits": {"train": exported_records},

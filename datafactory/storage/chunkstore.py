@@ -189,7 +189,8 @@ class DedupIndex:
         self._conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS exact (
-                key TEXT PRIMARY KEY, record_id TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now'))
+                key TEXT PRIMARY KEY, record_id TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now'))
             );
             CREATE TABLE IF NOT EXISTS bands (
                 band TEXT NOT NULL, sig TEXT NOT NULL, record_id TEXT NOT NULL,

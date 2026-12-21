@@ -103,3 +103,33 @@ class MinHasher:
         index.add_bands(bands, record_id)
         index.set_signature(record_id, sig)
         return None
+
+
+# ------------------------------------------------ task-content dedup keys
+def _norm_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text.lower()).strip()
+
+
+def task_key(rec) -> str:
+    """Content key over the *meaningful task* of a structured record.
+
+    For typed records (coding_qa / qa / instruction / ...) only the fields
+    that define the task participate — boilerplate and page chrome are
+    excluded — so two pages wrapping the same example collide while genuinely
+    different answers do not.
+    """
+    f = getattr(rec, "fields", None) or {}
+    rtype = getattr(rec, "record_type", "document")
+    code_norm = re.sub(r"[ \t]+", " ", str(f.get("code", "")))
+    if rtype in ("coding_qa",):
+        basis = f"{f.get('instruction', '')}|{code_norm}"
+    elif rtype in ("qa", "gk", "math", "reasoning", "mcq"):
+        basis = f"{f.get('question', '')}|{f.get('answer', '')}"
+    elif rtype == "instruction":
+        basis = f"{f.get('instruction', '')}|{f.get('output', '')}"
+    elif rtype in ("code", "code_completion"):
+        basis = code_norm
+    else:
+        basis = rec.text or ""
+    return hashlib.sha256(_norm_ws(basis)[:20000].encode(
+        "utf-8", "replace")).hexdigest()

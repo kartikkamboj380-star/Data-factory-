@@ -288,3 +288,98 @@ def sentence_facts(text: str) -> list[str]:
             if sum(ch.isalpha() for ch in s) / max(1, len(s)) > 0.6:
                 out.append(s.lower())
     return out
+
+
+# ------------------------------------------------- contamination & marketing
+# Dataset cards, model cards, benchmark ads, "download my dataset" promos and
+# other non-training boilerplate that polluted earlier exports.  Detection is
+# keyword-evidence based: multiple independent signals must hit, so a genuine
+# tutorial that merely *mentions* Hugging Face is not rejected.
+
+DATASET_CARD_PATTERNS = [
+    (r"\b(this (dataset|model) card)\b", 2.0),
+    (r"\b(dataset (card|summary|description) (for|of)\b)", 2.0),
+    (r"\b(dataset (created|curated|prepared|maintained) by)\b", 1.5),
+    (r"\b(yaml|license|task_categories?|language_creators?)\s*:\s*\S", 1.0),
+    (r"^\s*(language|license|task_categories|size_categories|multilinguality)\s*:", 1.5),
+    (r"\b(num (examples|rows)|splits|train split|validation split|test split)\b", 0.5),
+    (r"\b(how to (use|load) (this|the) dataset)\b", 1.5),
+    (r"\b(use (the )?datasets? (library|pip install datasets))\b", 1.5),
+    (r"\b(load_dataset\s*\()", 1.5),
+    (r"\b(metrics?\s*:|\b(BLEU|ROUGE|F1 score)\b.{0,40}\beval)", 0.5),
+    (r"\b(citation(s)? needed|@inproceedings|@article|bibtex)\b", 0.5),
+    (r"\b(model card|training (data|details)|limitations and (biases|risks))\b", 1.0),
+    (r"\b(fin[- ]?tun(ed|ing) (on|from|with))\b.{0,80}\b(dataset|corpus)", 0.5),
+    (r"\b(benchmark (results|performance)|leaderboard)\b", 0.5),
+]
+DATASET_CARD_THRESHOLD = 3.0
+
+PROMO_PATTERNS = [
+    (r"\b(buy (now|our)|sign up (now|today|free)|free trial|money[- ]back guarantee)\b", 2.0),
+    (r"\b(20|30|40|50)% (off|discount)\b", 2.0),
+    (r"\b(add to (cart|wishlist)|checkout now|shop (now|today))\b", 2.0),
+    (r"\b(powered by|sponsored (by|content)|ADVERTISEMENT)\b", 1.0),
+    (r"\b(subscribe (to|for|now)|newsletter signup?)\b", 1.0),
+    (r"\b(download (our|the) (app|ebook|whitepaper|cheat ?sheet))\b", 1.5),
+    (r"\b(visit (our|the) (website|store|shop) (to|for))\b", 1.5),
+    (r"\b(limited (time|stock) offer|best (deal|price) (on|for))\b", 2.0),
+]
+PROMO_THRESHOLD = 3.0
+
+# SEO keyword-stuffing: a keyword repeated far too densely near the top.
+SEO_DENSITY_WINDOW = 400
+SEO_MAX_KEYWORD_RATIO = 0.10
+
+
+def check_contamination(text: str, res: "CheckResult",
+                        title: str = "") -> "CheckResult":
+    """Reject dataset/model cards, ads, benchmark promos and SEO stuffing.
+
+    Conservative: fires only on several *independent* evidence signals, so
+    genuine technical READMEs and tutorials that mention datasets or licenses
+    are kept.  Never fires on empty text (other checks handle that).
+    """
+    if not text:
+        return res
+    low = text.lower()
+    tlow = (title or "").lower()
+
+    # ---- dataset/model card evidence (weighted)
+    score = 0.0
+    matched: list[str] = []
+    for pattern, weight in DATASET_CARD_PATTERNS:
+        m = re.search(pattern, low, re.I | re.M)
+        if m:
+            score += weight
+            matched.append(pattern[:40])
+    # a card *title* is very strong evidence
+    if re.search(r"(dataset|model)\s*card", tlow):
+        score += 3.0
+    if score >= DATASET_CARD_THRESHOLD:
+        res.fail("dataset_card_contamination")
+        res.scores["contamination_card_score"] = round(score, 2)
+        return res
+
+    # ---- marketing / advertisement evidence
+    pscore = 0.0
+    for pattern, weight in PROMO_PATTERNS:
+        if re.search(pattern, low, re.I):
+            pscore += weight
+    if pscore >= PROMO_THRESHOLD:
+        res.fail("promotional_content")
+        res.scores["contamination_promo_score"] = round(pscore, 2)
+        return res
+
+    # ---- SEO keyword stuffing: one keyword dominating a text window
+    words = low.split()
+    if len(words) >= 60:
+        window = words[:max(SEO_DENSITY_WINDOW, len(words))]
+        counts = Counter(w.strip(".,:;!?()[]\"'") for w in window)
+        if counts:
+            top_word, top_n = counts.most_common(1)[0]
+            if top_word and len(top_word) > 3:
+                ratio = top_n / max(1, len(window))
+                res.scores["top_word_ratio"] = round(ratio, 4)
+                if ratio > SEO_MAX_KEYWORD_RATIO and top_n >= 20:
+                    res.fail("keyword_stuffing")
+    return res

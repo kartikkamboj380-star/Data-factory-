@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from ..discovery.base import RawItem
+from ..licensing import normalize_license
 from ..records import Record
 from ..util import now_iso
 from .html_extract import extract_main_content
@@ -36,7 +37,7 @@ def _base_record(item: RawItem) -> Record:
         source_provider=item.provider,
         source_host=_host(item.url),
         source_id=str(item.meta.get("source_id", "")),
-        license=str(item.meta.get("license", "")),
+        license=normalize_license(str(item.meta.get("license", "")))[:200],
         collected_at=str(item.meta.get("collected_at") or now_iso()),
         content_bytes=len(item.body),
         http_status=int(item.meta.get("status", 200)),
@@ -206,7 +207,7 @@ def _json_api_record(item: RawItem, fields: dict[str, Any],
     rec.text = "\n\n".join(p for p in parts if p)
     rec.title = str(fields.get("title") or rec.title)[:500]
     if fields.get("license") and not rec.license:
-        rec.license = str(fields["license"])[:200]
+        rec.license = normalize_license(str(fields["license"]))[:200]
     rec.content_type = ("markdown"
                         if str(fields.get("content_type", "")).startswith(
                             ("text/markdown", "text/x-markdown"))
