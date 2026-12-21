@@ -1,0 +1,105 @@
+"""Duplicate detection: exact hashing + MinHash LSH near-duplicates.
+
+Incremental and disk-backed: signatures live in sqlite (DedupIndex), so the
+memory footprint is O(records currently in flight), never O(dataset).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+
+_WORD_RE = re.compile(r"[a-z0-9+#]+", re.I)
+
+
+def normalize_for_dedup(text: str) -> str:
+    """Aggressive-but-safe normalization for exact-duplicate matching."""
+    text = text.lower()
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def exact_key(text: str) -> str:
+    return hashlib.sha256(normalize_for_dedup(text).encode("utf-8",
+                                                           "replace")).hexdigest()
+
+
+def tokens(text: str) -> set[str]:
+    return set(_WORD_RE.findall(text.lower()))
+
+
+def jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    return inter / (len(a) + len(b) - inter)
+
+
+class MinHasher:
+    """MinHash over word-token sets with banded LSH lookup.
+
+    * num_perm signature slots, grouped into `bands` bands
+    * band signatures stored in sqlite; on a hit we verify with the true
+      Jaccard estimate (matching permutation ratio) before declaring a dup
+    """
+
+    _MASK = (1 << 64) - 1
+
+    def __init__(self, num_perm: int = 64, bands: int = 16):
+        if num_perm % bands != 0:
+            raise ValueError("num_perm must be divisible by bands")
+        self.num_perm = num_perm
+        self.bands = bands
+        self.rows = num_perm // bands
+        # deterministic per-instance coefficients (seeded by constants so a
+        # resumed run reproduces identical signatures)
+        self._a: list[int] = []
+        self._b: list[int] = []
+        for i in range(num_perm):
+            self._a.append((0x9E3779B97F4A7C15 * (i + 1)) & self._MASK)
+            self._b.append((0xC2B2AE3D27D4EB4F * (i + 1)) & self._MASK)
+
+    def signature(self, text: str) -> list[int]:
+        hs = tokens(text)
+        if not hs:
+            return [0] * self.num_perm
+        # hash each token once
+        token_hashes = [
+            int(hashlib.md5(t.encode()).hexdigest()[:16], 16)
+            for t in hs
+        ]
+        sig: list[int] = []
+        for i in range(self.num_perm):
+            a, b = self._a[i], self._b[i]
+            best = min(((a * th + b) & self._MASK) for th in token_hashes)
+            sig.append(best)
+        return sig
+
+    def bands_of(self, sig: list[int]) -> list[str]:
+        out = []
+        for b in range(self.bands):
+            chunk = sig[b * self.rows:(b + 1) * self.rows]
+            out.append(hashlib.sha256(
+                ",".join(map(str, chunk)).encode()).hexdigest()[:32])
+        return out
+
+    @staticmethod
+    def similarity(sig_a: list[int], sig_b: list[int]) -> float:
+        if not sig_a or len(sig_a) != len(sig_b):
+            return 0.0
+        return sum(1 for x, y in zip(sig_a, sig_b) if x == y) / len(sig_a)
+
+    def find_near_dup(self, index, text: str, record_id: str,
+                      threshold: float = 0.85) -> str | None:
+        """Return the id of a near-duplicate already in the index, else None."""
+        sig = self.signature(text)
+        bands = self.bands_of(sig)
+        hit = index.lookup_bands(bands)
+        if hit and hit != record_id:
+            stored = index.get_signature(hit)
+            if stored is not None and self.similarity(sig, stored) >= threshold:
+                return hit
+            # band collision without true similarity -> not a duplicate
+        index.add_bands(bands, record_id)
+        index.set_signature(record_id, sig)
+        return None

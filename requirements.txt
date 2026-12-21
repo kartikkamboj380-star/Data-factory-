@@ -1,0 +1,6 @@
+httpx>=0.27
+beautifulsoup4>=4.12
+lxml>=5.0
+PyYAML>=6.0
+# Optional: Parquet export support
+pyarrow>=15.0 ; platform_machine in "x86_64 aarch64"

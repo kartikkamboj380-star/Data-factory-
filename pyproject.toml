@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datafactory"
+version = "0.1.0"
+description = "DATA FACTORY - Autonomous AI Dataset Creation Agent"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "DATA FACTORY" }]
+dependencies = [
+    "httpx>=0.27",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+parquet = ["pyarrow>=15.0"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+datafactory = "datafactory.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["datafactory*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+markers = [
+    "network: tests that require outbound network access",
+    "slow: long-running tests",
+]

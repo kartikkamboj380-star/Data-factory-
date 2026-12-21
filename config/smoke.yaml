@@ -1,0 +1,12 @@
+workdir: workdir-smoke
+target_size: "400 KB"
+providers: [pypi]
+provider_options:
+  pypi:
+    packages: [requests, flask, django, numpy, pandas, click, rich, pydantic, httpx, attrs, black, pytest]
+    concurrency: 4
+export:
+  formats: [jsonl, csv]
+network:
+  per_host_rps: 4.0
+  per_host_burst: 6

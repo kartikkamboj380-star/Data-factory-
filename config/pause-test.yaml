@@ -1,0 +1,12 @@
+workdir: workdir-pause
+target_size: "5 MB"
+providers: [pypi]
+provider_options:
+  pypi:
+    max_results: 400
+    concurrency: 6
+network:
+  per_host_rps: 6.0
+  per_host_burst: 8
+export:
+  formats: [jsonl]
