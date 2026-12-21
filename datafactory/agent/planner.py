@@ -284,16 +284,23 @@ def parse_instruction(instruction: str,
         if "huggingface" not in base_list:
             base_list.append("huggingface")
 
-    # budget sizing per provider: aim so providers together comfortably
-    # exceed the target (raw shrinks through extract/clean stages).
-    per_provider: dict[str, Any] = {}
-    providers = []
-    provider_target = max(target_bytes // 2, min(target_bytes, 50 * 1024**2))
+    # ---------------------------------------------------- budget allocation
+    # v0.4: ONE global raw-collection budget (target x raw_factor, capped by
+    # a sane ceiling) split across providers with explicit weights — never a
+    # full target per provider (which multiplied the total budget silently).
+    raw_factor = 3
+    global_budget = min(target_bytes * raw_factor, 20 * 1024**3)
+    weights = {"pypi": 1.5, "npm": 1.5, "crates": 1.5, "nuget": 1.5,
+               "maven": 1.5, "github": 1.5, "gitlab": 1.0, "huggingface": 1.0,
+               "docs": 1.0, "web": 1.0, "commoncrawl": 1.0, "local": 1.0}
+    wsum = sum(weights.get(n, 1.0) for n in base_list) or 1.0
+    providers: list[ProviderPlan] = []
+    budget_allocation: dict[str, int] = {}
     for name in base_list:
-        opts = dict(per_provider.get(name, {}))
-        opts.setdefault("budget_bytes", provider_target)
+        share = int(global_budget * weights.get(name, 1.0) / wsum)
+        budget_allocation[name] = share
         providers.append(ProviderPlan(
-            name=name, options=opts,
+            name=name, options={"budget_bytes": share},
             rationale=_rationale(name, dataset_type, language)))
 
     # ------------------------------------------------------------- export
@@ -358,7 +365,10 @@ def parse_instruction(instruction: str,
         providers=providers,
         export_formats=export_formats,
         budgets={"max_records": cfg.collect.max_records,
-                 "provider_count": len(providers)},
+                 "provider_count": len(providers),
+                 "global_raw_budget_bytes": global_budget,
+                 "raw_factor": raw_factor,
+                 "provider_allocation_bytes": budget_allocation},
         notes=notes,
         topic_label=topic_label,
         subtopics=subtopics,

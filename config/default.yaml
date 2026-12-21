@@ -69,6 +69,7 @@ quality:
   min_relevance: 0.03
   code_verification: true             # static syntax checks for code records
   execute_code_tests: false           # sandboxed execution (opt-in)
+  safety_flags: true                  # flag dangerous commands/code (capped at LIKELY)
 export:
   formats:
   - jsonl
@@ -77,7 +78,10 @@ export:
   include_uncertain: true
   hf_compatible: true
   checksums: true
-  adapter_format: ''                  # '' | chat | instruction_io
+  adapter_format: ''
+  # v0.4: target_size is a HARD cap on final exported bytes; a record that
+  # would exceed it is skipped (counted).  true = old unbounded export.
+  allow_overshoot: false                  # '' | chat | instruction_io
 llm:
   enabled: false
   provider: openai_compat

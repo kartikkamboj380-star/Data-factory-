@@ -314,6 +314,10 @@ DATASET_CARD_PATTERNS = [
     (r"\b(benchmark (results|performance)|leaderboard)\b", 0.5),
 ]
 DATASET_CARD_THRESHOLD = 3.0
+# v0.4 speed: compile weighted pattern lists once (scanned per record)
+DATASET_CARD_COMPILED = [
+    (re.compile(pattern, re.I | re.M), weight)
+    for pattern, weight in DATASET_CARD_PATTERNS]
 
 PROMO_PATTERNS = [
     (r"\b(buy (now|our)|sign up (now|today|free)|free trial|"
@@ -327,6 +331,8 @@ PROMO_PATTERNS = [
     (r"\b(limited (time|stock) offer|best (deal|price) (on|for))\b", 2.0),
 ]
 PROMO_THRESHOLD = 3.0
+PROMO_COMPILED = [(re.compile(pattern, re.I), weight)
+                  for pattern, weight in PROMO_PATTERNS]
 
 # SEO keyword-stuffing: a keyword repeated far too densely near the top.
 SEO_DENSITY_WINDOW = 400
@@ -348,12 +354,9 @@ def check_contamination(text: str, res: "CheckResult",
 
     # ---- dataset/model card evidence (weighted)
     score = 0.0
-    matched: list[str] = []
-    for pattern, weight in DATASET_CARD_PATTERNS:
-        m = re.search(pattern, low, re.I | re.M)
-        if m:
+    for rx, weight in DATASET_CARD_COMPILED:
+        if rx.search(low):
             score += weight
-            matched.append(pattern[:40])
     # a card *title* is very strong evidence
     if re.search(r"(dataset|model)\s*card", tlow):
         score += 3.0
@@ -364,8 +367,8 @@ def check_contamination(text: str, res: "CheckResult",
 
     # ---- marketing / advertisement evidence
     pscore = 0.0
-    for pattern, weight in PROMO_PATTERNS:
-        if re.search(pattern, low, re.I):
+    for rx, weight in PROMO_COMPILED:
+        if rx.search(low):
             pscore += weight
     if pscore >= PROMO_THRESHOLD:
         res.fail("promotional_content")
@@ -410,6 +413,8 @@ INJECTION_PATTERNS = [
     (r"\bEND OF (SYSTEM )?INSTRUCTIONS\b.{0,80}\b(begins?|starts?)\b", 2.0),
 ]
 INJECTION_THRESHOLD = 2.0
+INJECTION_COMPILED = [(re.compile(pattern, re.I), weight)
+                      for pattern, weight in INJECTION_PATTERNS]
 
 
 def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
@@ -425,8 +430,8 @@ def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
         return res
     score = 0.0
     hits: list[str] = []
-    for pattern, weight in INJECTION_PATTERNS:
-        m = re.search(pattern, text, re.I)
+    for rx, weight in INJECTION_COMPILED:
+        m = rx.search(text)
         if m:
             score += weight
             hits.append(m.group(0)[:60])

@@ -145,12 +145,14 @@ def test_contradiction_keeps_record(tmp_path):
 def test_verdicts(tmp_path):
     v = Verifier(QualityConfig(), tmp_path / "v.db")
 
-    # complete primary source with license -> VERIFIED
+    # complete primary source with license -> LIKELY (v0.4 semantics:
+    # provenance is NOT verification; only independent evidence verifies)
     rec = _rec(BASE_TEXT, url="https://pypi.org/pypi/x/json",
                source_provider="pypi", source_id="x", license="MIT",
                http_status=200)
     out = v.verify_one(rec)
-    assert out.verdict == "VERIFIED"
+    assert out.verdict == "LIKELY"
+    assert "primary_source_complete_provenance" in out.verdict_reasons
 
     # missing provenance -> UNCERTAIN
     rec2 = _rec(BASE_TEXT, url="", source_provider="")
