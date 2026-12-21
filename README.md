@@ -54,7 +54,7 @@ For development:
 
 ```bash
 pip install pytest pytest-asyncio
-pytest tests/ -q                     # 195 tests (1 network test skips offline)
+pytest tests/ -q                     # 197 tests (1 network test skips offline)
 ```
 
 ---

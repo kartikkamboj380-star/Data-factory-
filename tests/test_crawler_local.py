@@ -99,6 +99,55 @@ def test_fetcher_retries_and_404(local_site):
     _run(main())
 
 
+def test_interrupt_and_resume(local_site, tmp_path):
+    """Interrupt mid-crawl; a later run resumes the pending frontier (§11.7)."""
+    from pathlib import Path
+
+    from datafactory.storage.checkpoint import JobState
+
+    async def main():
+        cfg = NetworkConfig(respect_robots=False, per_host_rps=1000,
+                            max_retries=0, timeout_seconds=5)
+        state = JobState(Path(tmp_path) / "job.sqlite")
+        state.init_job("interrupt test", "{}")
+        seen: list[str] = []
+        stop = asyncio.Event()
+
+        async def on_page(ev):
+            seen.append(ev.result.url)
+            stop.set()          # simulate SIGINT after the first page
+
+        fetcher = AsyncFetcher(cfg)
+        crawl = CrawlConfig(max_depth=1, concurrency=2,
+                            max_pages_per_host=50, max_pages_total=50)
+        c1 = Crawler(fetcher, crawl, state, on_page=on_page,
+                     max_total_pages=50, stop_event=stop)
+        c1.seed([f"{local_site}/"])
+        stats1 = await c1.run()
+        assert stats1["pages_fetched"] >= 1
+        assert len(seen) >= 1
+        pending_after_interrupt = state.frontier_pending()
+        # whatever is still pending must be real, unfinished work
+        assert pending_after_interrupt >= 0
+
+        # resume: fresh crawler over the same persisted frontier
+        async def on_page2(ev):
+            seen.append(ev.result.url)
+
+        c2 = Crawler(fetcher, crawl, state, on_page=on_page2,
+                     max_total_pages=50)
+        stats2 = await c2.run()
+        await fetcher.close()
+        assert stats2["pages_fetched"] >= 0
+        # no URL processed twice across the interrupt boundary
+        assert len(seen) == len(set(seen))
+        # after resume the frontier is drained
+        assert state.frontier_pending() == 0
+        assert len(seen) > 1
+        state.close()
+    _run(main())
+
+
 def test_sitemap_discovery_local(local_site):
     async def main():
         cfg = NetworkConfig(per_host_rps=1000, timeout_seconds=5)

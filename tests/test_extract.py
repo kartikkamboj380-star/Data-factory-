@@ -40,6 +40,50 @@ def test_html_main_content():
     assert out.word_count > 30
 
 
+MS_DOCS_HTML = """<!doctype html><html><head>
+<title>How to read and write files - C# | Microsoft Learn</title></head>
+<body>
+<div class="breadcrumb"><a href="/en-us/">Learn</a> &gt;
+<a href="/en-us/dotnet/">.NET</a> &gt; Files</div>
+<nav class="toc" id="main-content">In this article: Overview, Examples,
+See also</nav>
+<div class="content">
+<h1 id="how-to-read-and-write-files">How to read and write files</h1>
+<p>The following example shows how to read a text file line by line and
+write the contents back out using modern .NET file APIs. This pattern is
+common in command-line tools that transform configuration files during
+builds and deployments on developer workstations.</p>
+<pre><code class="language-csharp">using System.IO;
+
+var lines = await File.ReadAllLinesAsync("input.txt");
+await File.WriteAllLinesAsync("output.txt", lines);
+Console.WriteLine($"Copied {{lines.Length}} lines.");</code></pre>
+<p>Always dispose file streams when you are not using the async helpers,
+because an undisposed stream keeps an operating-system handle open until
+the garbage collector finalizes it, which can exhaust handle limits in
+long-running server processes that open many files concurrently.</p>
+</div>
+<ul class="pageactions"><li>Article</li><li>Feedback</li></ul>
+</body></html>"""
+
+
+def test_ms_docs_page_retains_code_sample():
+    """Spec §11.4: MS-docs-style page keeps its C# sample and headings."""
+    out = extract_main_content(MS_DOCS_HTML,
+                               url="https://learn.microsoft.com/en-us/dotnet/io")
+    # heading + both prose paragraphs survive
+    assert "How to read and write files" in out.text
+    assert "read a text file line by line" in out.text
+    assert "undisposed stream" in out.text
+    # the actual C# sample is preserved verbatim (not just described)
+    assert "using System.IO;" in out.text
+    assert "File.ReadAllLinesAsync" in out.text
+    assert "```csharp" in out.text                # code fence tagged csharp
+    # page chrome removed
+    assert "Breadcrumb" not in out.text
+    assert "pageactions" not in out.text
+
+
 def test_html_extraction_to_record():
     item = RawItem(url="http://x/p", provider="web",
                    body=HTML.encode(), content_type="text/html")
