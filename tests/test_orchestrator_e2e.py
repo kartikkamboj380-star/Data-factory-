@@ -136,9 +136,8 @@ def test_resume_is_idempotent(local_site, tmp_path):
 
     # no duplicate ids in export
     export_dir = orch2.workdir / "export" / r2["dataset_name"]
-    ids = [json.loads(l)["id"]
-           for l in (export_dir / "data-00000.jsonl").read_text().splitlines()
-           if l.strip()]
+    lines = (export_dir / "data-00000.jsonl").read_text().splitlines()
+    ids = [json.loads(line)["id"] for line in lines if line.strip()]
     assert len(ids) == len(set(ids))
 
 

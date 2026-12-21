@@ -33,7 +33,8 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def extract_urls_from_sitemap(data: bytes, base_url: str) -> tuple[list[str], list[str]]:
+def extract_urls_from_sitemap(
+        data: bytes, base_url: str) -> tuple[list[str], list[str]]:
     """Return (page_urls, child_sitemap_urls) from a sitemap document."""
     root = _parse_xml(data)
     pages: list[str] = []

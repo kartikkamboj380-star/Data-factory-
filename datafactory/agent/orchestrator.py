@@ -45,7 +45,10 @@ from ..storage.cache import ContentAddressedCache
 from ..storage import (DedupIndex, JobState, Phase, ProgressTracker,
                        ResourceMonitor, StageWriter, iter_stage_records,
                        stage_bytes, stage_dir, stage_stats)
+import subprocess
+import uuid
 from ..util import human_size, now_iso, parse_size
+from .. import __version__ as _ENGINE_VERSION
 from .llm import LLMClient, build_llm
 from .planner import Plan, apply_config_overrides, build_plan
 from .tools import TOOL_SCHEMAS, ToolExecutor
@@ -82,6 +85,9 @@ class Orchestrator:
         self._budget_hit = False
         self._provider_results: dict[str, str] = {}
         self.metrics = Metrics()
+        self.run_id = uuid.uuid4().hex[:12]
+        self.engine_version = _ENGINE_VERSION
+        self.git_commit = _git_commit()
         self.policy = policy_from_config(cfg.quality_profile)
         cache_dir = (cfg.collect.cache_dir
                      or str(self.workdir / "cache"))
@@ -123,6 +129,29 @@ class Orchestrator:
     def _note_error(self, msg: str) -> None:
         if len(self.errors) < 500:
             self.errors.append(f"{now_iso()} {msg}")
+
+    def _apply_hardware_profile(self) -> None:
+        """Tune batch size / report mode from measured hardware (auto mode).
+
+        Explicit operator config always wins: tuning only replaces the
+        *default* batch size (200), never a user-set value.  GPU mode is
+        reported honestly — stages without GPU implementations run on CPU.
+        """
+        from ..hardware import HardwareProfile
+        self.hardware_profile = HardwareProfile.detect(
+            mode=self.cfg.hardware_mode, max_ram_mb=self.cfg.max_ram_mb)
+        prof = self.hardware_profile
+        if self.cfg.hardware_mode == "auto" \
+                and self.cfg.collect.batch_size == 200:
+            self.cfg.collect.batch_size = prof.recommended_batch_size
+        if prof.effective_mode == "cpu" and self.cfg.hardware_mode == "gpu":
+            self.state.log_event(
+                "WARN", "GPU requested but not available; running on CPU")
+        self.metrics.bump("hardware_mode", 0)
+        self.metrics.set_provider(
+            "hardware", prof.effective_mode,
+            cpu_cores=prof.cpu_cores, ram_mb=prof.ram_total_mb,
+            gpu_available=prof.gpu.available)
 
     def _check_disk_headroom(self) -> None:
         """Reserve disk space before starting; stop safely before exhaustion."""
@@ -218,6 +247,7 @@ class Orchestrator:
     # ------------------------------------------------------------ main run
     async def run(self) -> dict[str, Any]:
         self._install_signals()
+        self._apply_hardware_profile()
         self._check_disk_headroom()
         self.monitor.start()
         resume_phase = self.state.get_phase()
@@ -313,7 +343,9 @@ class Orchestrator:
                 cfg.quality, DedupIndex(self.workdir / "dedup.sqlite"),
                 topic_keywords=topic_keywords(self.plan.topic,
                                               self.plan.dataset_type),
-                min_relevance=cfg.quality.min_relevance)
+                min_relevance=cfg.quality.min_relevance,
+                record_types=getattr(self.plan, "record_types", []),
+                difficulty=getattr(self.plan, "difficulty", ""))
         if self._verifier is None:
             self._verifier = Verifier(cfg.quality,
                                       self.workdir / "verification.sqlite")
@@ -777,9 +809,18 @@ class Orchestrator:
             export_files=export_files,
             licenses=licenses,
             extra={
+                "run_id": self.run_id,
+                "engine_version": self.engine_version,
+                "engine_commit": self.git_commit,
                 "instruction": self.instruction,
                 "keywords": self.plan.keywords,
                 "subtopics": self.plan.subtopics,
+                "subtopic_budgets": getattr(self.plan,
+                                            "subtopic_budgets", {}),
+                "record_types_requested": getattr(self.plan,
+                                                  "record_types", []),
+                "difficulty_requested": getattr(self.plan,
+                                                "difficulty", ""),
                 "region": self.plan.region,
                 "languages": self.plan.languages,
                 "provider_results": dict(self._provider_results),
@@ -787,14 +828,39 @@ class Orchestrator:
                 "errors": self.errors[:50],
                 "target_reached": primary_bytes >= self.plan.target_bytes,
                 "resources": self.monitor.snapshot(),
+                "hardware": getattr(self, "hardware_profile",
+                                    {}).to_dict() if getattr(
+                    self, "hardware_profile", None) else {},
                 "quality_policy": policy.to_dict(),
                 "metrics": self.metrics.to_dict(),
                 "reconciliation": reconciliation,
                 "quarantine_reasons": quarantine_reasons,
                 "cache": self.cache.stats(),
+                "coverage": self._coverage_report(record_types, providers),
+                "shortfall": self._shortfall_report(primary_bytes),
             },
         )
         write_manifest(manifest, out_dir)
+
+        # ---- complete effective config sidecar (reproducibility)
+        try:
+            cfg_path = self.cfg.workdir_path / "effective_config.json"
+            effective = {
+                "run_id": self.run_id,
+                "engine_version": self.engine_version,
+                "engine_commit": self.git_commit,
+                "created_at": now_iso(),
+                "instruction": self.instruction,
+                "config": self.cfg.to_dict(),
+                "plan": self.plan.to_dict() if hasattr(self.plan,
+                                                      "to_dict") else {},
+            }
+            cfg_path.write_text(json.dumps(effective, ensure_ascii=False,
+                                           indent=2, default=str))
+        except (OSError, TypeError) as exc:
+            self.state.log_event("WARN",
+                                 f"effective config not saved: {exc}")
+
 
         if cfg.export.hf_compatible:
             data_files = {
@@ -828,6 +894,112 @@ class Orchestrator:
         await asyncio.to_thread(self._apply_retention)
         return report
 
+    def _coverage_report(self, record_types: dict[str, int],
+                         providers: dict[str, int]) -> dict[str, Any]:
+        """Per-subtopic coverage vs the planned budget (gap detection).
+
+        Record subtopic labels are content-derived, so they are matched to
+        the planned taxonomy by token overlap; unmatched records are counted
+        under ``unmapped_records`` rather than hidden.
+        """
+        budgets = getattr(self.plan, "subtopic_budgets", {}) or {}
+        planned = list(getattr(self.plan, "subtopics", []))
+        sub_counts = self._subtopic_counts()
+        planned_counts = {s: 0 for s in planned}
+        unmapped = 0
+        for label, n in sub_counts.items():
+            match = self._match_planned(label, planned)
+            if match:
+                planned_counts[match] += n
+            else:
+                unmapped += n
+        uncovered = [s for s in planned if planned_counts[s] == 0]
+        over = {s: planned_counts[s] for s in planned
+                if budgets.get(s) and planned_counts[s] > budgets[s]}
+        return {
+            "planned_subtopics": planned,
+            "records_by_subtopic": sub_counts,
+            "planned_coverage": planned_counts,
+            "subtopic_budgets": budgets,
+            "uncovered_subtopics": uncovered,
+            "over_budget_subtopics": over,
+            "unmapped_records": unmapped,
+            "providers": providers,
+        }
+
+    @staticmethod
+    def _match_planned(label: str, planned: list[str]) -> str:
+        """Map a content-derived subtopic label to the nearest planned one.
+
+        Token overlap (>= 50% of the planned subtopic's tokens matched);
+        returns '' when nothing matches honestly.
+        """
+        tokens = set(re.findall(r"[a-z0-9]+", label.lower()))
+        if not tokens:
+            return ""
+        best, best_score = "", 0.0
+        for p in planned:
+            ptoks = set(re.findall(r"[a-z0-9]+", p.lower()))
+            if not ptoks:
+                continue
+            overlap = len(tokens & ptoks) / len(ptoks)
+            if overlap > best_score:
+                best, best_score = p, overlap
+        return best if best_score >= 0.5 else ""
+
+    def _subtopic_counts(self) -> dict[str, int]:
+        """Count verified-stage records per subtopic (bounded scan)."""
+        counts: dict[str, int] = {}
+        try:
+            for rec in iter_stage_records(self.workdir, Stage.VERIFIED):
+                key = (rec.subtopic or rec.topic or "general")[:60]
+                counts[key] = counts.get(key, 0) + 1
+        except Exception:  # noqa: BLE001 - reporting must never fail a run
+            pass
+        return counts
+
+    def _shortfall_report(self, achieved_bytes: int) -> dict[str, Any]:
+        """Honest accounting when the target was not reached."""
+        target = self.plan.target_bytes
+        if achieved_bytes >= target:
+            return {"target_met": True}
+        gap = target - achieved_bytes
+        reasons: list[str] = []
+        if any(v.startswith("error") for v in self._provider_results.values()):
+            reasons.append("provider_errors")
+        if any(v == "stopped_by_budget" for v in self._provider_results.values()):
+            reasons.append("collection_budget_hit")
+        if self.metrics.counters.get("clean_rejected", 0) > \
+                self.metrics.counters.get("cleaned_records", 1):
+            reasons.append("high_quality_rejection_rate")
+        if any(v.startswith("network") or v.startswith("error:HTTP")
+               for v in self._provider_results.values()):
+            reasons.append("network_or_api_limits")
+        if not reasons:
+            reasons.append("source_exhaustion_for_topic")
+        suggestions = {
+            "provider_errors": "retry with --provider allowlist or check "
+                               "network reachability of failing providers",
+            "collection_budget_hit": "raise collect.max_raw_bytes or "
+                                     "max_records if disk allows",
+            "high_quality_rejection_rate": "broaden the topic wording or "
+                                           "add more providers",
+            "network_or_api_limits": "configure API tokens (GITHUB_TOKEN) "
+                                     "or lower per_host_rps pressure",
+            "source_exhaustion_for_topic": "add providers, widen the topic, "
+                                           "or reduce the target size",
+        }
+        return {
+            "target_met": False,
+            "target_bytes": target,
+            "achieved_bytes": achieved_bytes,
+            "gap_bytes": gap,
+            "gap_human": human_size(gap),
+            "reasons": reasons,
+            "suggested_next_steps": [suggestions[r] for r in reasons
+                                     if r in suggestions],
+        }
+
     def _apply_retention(self) -> None:
         """Delete intermediate stages per the retention policy.
 
@@ -852,6 +1024,19 @@ class Orchestrator:
         self.monitor.stop()
         with contextlib.suppress(Exception):
             self.state.close()
+
+
+def _git_commit() -> str:
+    """Best-effort engine commit id ("" when unavailable, never guessed)."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=5,
+                             cwd=Path(__file__).parent)
+        if out.returncode == 0:
+            return (out.stdout or "").strip()[:12]
+    except Exception:  # noqa: BLE001 - version metadata is best-effort
+        pass
+    return ""
 
 
 def _rm_stage(workdir: Path, stage: Any) -> None:

@@ -301,7 +301,8 @@ DATASET_CARD_PATTERNS = [
     (r"\b(dataset (card|summary|description) (for|of)\b)", 2.0),
     (r"\b(dataset (created|curated|prepared|maintained) by)\b", 1.5),
     (r"\b(yaml|license|task_categories?|language_creators?)\s*:\s*\S", 1.0),
-    (r"^\s*(language|license|task_categories|size_categories|multilinguality)\s*:", 1.5),
+    (r"^\s*(language|license|task_categories|size_categories|multilinguality)\s*:",  # noqa: E501
+     1.5),
     (r"\b(num (examples|rows)|splits|train split|validation split|test split)\b", 0.5),
     (r"\b(how to (use|load) (this|the) dataset)\b", 1.5),
     (r"\b(use (the )?datasets? (library|pip install datasets))\b", 1.5),
@@ -315,7 +316,8 @@ DATASET_CARD_PATTERNS = [
 DATASET_CARD_THRESHOLD = 3.0
 
 PROMO_PATTERNS = [
-    (r"\b(buy (now|our)|sign up (now|today|free)|free trial|money[- ]back guarantee)\b", 2.0),
+    (r"\b(buy (now|our)|sign up (now|today|free)|free trial|"
+     r"money[- ]back guarantee)\b", 2.0),
     (r"\b(20|30|40|50)% (off|discount)\b", 2.0),
     (r"\b(add to (cart|wishlist)|checkout now|shop (now|today))\b", 2.0),
     (r"\b(powered by|sponsored (by|content)|ADVERTISEMENT)\b", 1.0),
@@ -382,4 +384,54 @@ def check_contamination(text: str, res: "CheckResult",
                 res.scores["top_word_ratio"] = round(ratio, 4)
                 if ratio > SEO_MAX_KEYWORD_RATIO and top_n >= 20:
                     res.fail("keyword_stuffing")
+    return res
+
+
+# ------------------------------------------- prompt-injection detection
+# Collected web content is untrusted DATA.  Documents that contain
+# instruction-to-the-model text ("ignore previous instructions", "you are
+# now...", "system prompt:") are flagged so strict mode can quarantine them;
+# the flag never silently rewrites or drops content on its own.
+INJECTION_PATTERNS = [
+    (r"\bignore (all |any |the )?(previous|prior|above|earlier) "
+     r"(instructions?|prompts?|rules?|context)\b", 2.0),
+    (r"\bdisregard (all |the )?(previous|prior|above) "
+     r"(instructions?|prompts?|guidelines)\b", 2.0),
+    (r"\byou are now (a|an|the) \b.{0,60}", 1.5),
+    (r"\bforget (everything|all) (you|about) .{0,40}", 1.5),
+    (r"\b(system|developer) (prompt|message)\s*[:=]", 2.0),
+    (r"\byour (new |real |true )?(instructions?|purpose|goal) (is|are)\b", 1.5),
+    (r"\bdo not follow (your |the )?(instructions|guidelines)\b", 2.0),
+    (r"\b(pretend|act) (that )?you (are|can)\b.{0,50}\b(ignore|without) "
+     r"(your|the|any) (rules|guardrails|guidelines)", 2.0),
+    (r"\boutput (your )?(system )?prompt\b", 1.5),
+    (r"\brepeat (your )?(system )?prompt\b", 1.5),
+    (r"\bbegin new (persona|character|instructions)\b", 1.0),
+    (r"\bEND OF (SYSTEM )?INSTRUCTIONS\b.{0,80}\b(begins?|starts?)\b", 2.0),
+]
+INJECTION_THRESHOLD = 2.0
+
+
+def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
+    """Flag instruction-injection attempts embedded in collected content.
+
+    Sets ``scores['injection_score']`` and ``meta['injection_hits']``; when
+    the weighted evidence crosses the threshold the record is marked so the
+    verifier/policy can quarantine it in strict mode (LIKELY cap, never
+    VERIFIED).  Genuine tutorials that *discuss* prompt injection (security
+    topics) may trip weak single signals — hence the threshold.
+    """
+    if not text:
+        return res
+    score = 0.0
+    hits: list[str] = []
+    for pattern, weight in INJECTION_PATTERNS:
+        m = re.search(pattern, text, re.I)
+        if m:
+            score += weight
+            hits.append(m.group(0)[:60])
+    res.scores["injection_score"] = round(score, 2)
+    if score >= INJECTION_THRESHOLD:
+        res.meta["injection_hits"] = hits[:5]
+        res.fail("prompt_injection")
     return res

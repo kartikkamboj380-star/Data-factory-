@@ -10,6 +10,13 @@ quality_profile: balanced
 # dataset natural-language scope and region context (empty = unrestricted)
 languages: ''
 region: ''
+# requested record types (empty = mixed); e.g. [qa, code, instruction]
+record_types: []
+# difficulty focus: beginner | intermediate | advanced | expert | mixed | ''
+difficulty: ''
+# hardware mode: auto | cpu | gpu; max_ram_mb caps the RAM budget (0 = auto)
+hardware_mode: auto
+max_ram_mb: 0
 network:
   user_agent: DataFactoryBot/0.1 (+https://github.com/datafactory; dataset research)
   timeout_seconds: 30.0

@@ -49,7 +49,9 @@ def test_html_extraction_to_record():
     assert rec.id and rec.source_url == "http://x/p"
     assert rec.topic == "async"
     assert "Asynchronous I/O" in rec.text
-    assert rec.extraction.get("extractor") == "readability-lite"
+    # whichever extractor ran must identify itself honestly
+    assert rec.extraction.get("extractor") in ("readability-lite",
+                                               "trafilatura")
 
 
 def test_pypi_full_api_json():

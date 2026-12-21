@@ -51,6 +51,7 @@ class Verdict(str, Enum):
     UNCERTAIN = "UNCERTAIN"      # insufficient evidence / conflicts -> quarantine
     INVALID = "INVALID"          # REJECTED: demonstrably broken or wrong
     NOT_RUN = "NOT_RUN"          # mandatory validator could not run
+    NOT_CHECKED = "NOT_CHECKED"  # alias: not evaluated by a particular check
     PENDING = "PENDING"          # not yet evaluated
 
 

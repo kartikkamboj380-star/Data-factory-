@@ -184,7 +184,8 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Rec
                 part += 1
                 fields: dict[str, Any] = {
                     "code": code.strip("\n"),
-                    "code_language": _norm_lang(lang or rec.extraction.get("code_language", "")),
+                    "code_language": _norm_lang(
+                        lang or rec.extraction.get("code_language", "")),
                 }
                 if instruction and len(instruction) >= 15:
                     fields["instruction"] = instruction

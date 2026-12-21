@@ -84,7 +84,9 @@ class SourceProvider(abc.ABC):
 _REGISTRY: dict[str, type[SourceProvider]] = {}
 
 
-def register_provider(name: str) -> Callable[[type[SourceProvider]], type[SourceProvider]]:
+def register_provider(
+        name: str) -> Callable[[type[SourceProvider]],
+                               type[SourceProvider]]:
     def deco(cls: type[SourceProvider]) -> type[SourceProvider]:
         cls.name = name
         _REGISTRY[name] = cls
@@ -108,9 +110,9 @@ def available_providers() -> list[dict[str, str]]:
 def load_all_providers() -> None:
     """Import built-in provider modules so they self-register."""
     from .providers import (  # noqa: F401  (import for side effect)
-        archive_provider, docs_crawl_provider, github_provider,
-        huggingface_provider, local_provider, npm_provider, pypi_provider,
-        web_provider,
+        archive_provider, docs_crawl_provider, ecosystems_provider,
+        github_provider, gitlab_provider, huggingface_provider,
+        local_provider, npm_provider, pypi_provider, web_provider,
     )
 
 

@@ -18,6 +18,13 @@ from typing import Any
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+try:
+    import trafilatura as _trafilatura
+    HAS_TRAFILATURA = True
+except ImportError:  # optional 'web' extra; readability-lite is the fallback
+    _trafilatura = None
+    HAS_TRAFILATURA = False
+
 DROP_TAGS = {"script", "style", "noscript", "iframe", "svg", "canvas", "form",
              "button", "input", "select", "textarea", "video", "audio",
              "object", "embed", "template"}
@@ -48,8 +55,38 @@ class HtmlExtraction:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
+def _try_trafilatura(html: str, url: str) -> "HtmlExtraction | None":
+    """Trafilatura path: markdown output incl. code blocks; None on any
+    failure so the caller falls back to readability-lite."""
+    if _trafilatura is None:  # pragma: no cover
+        return None
+    try:
+        text = _trafilatura.extract(
+            html, url=url, output_format="markdown", include_tables=True,
+            favor_recall=True)
+        if not text or len(text.strip()) < 80:
+            return None
+        out = HtmlExtraction()
+        out.text = text.strip()
+        out.word_count = len(out.text.split())
+        out.code_blocks = len(re.findall(r"```", out.text)) // 2
+        # metadata parity with readability-lite (title/description)
+        try:
+            md = _trafilatura.extract_metadata(html)
+            if md is not None:
+                out.title = (md.title or "").strip()[:500]
+                out.description = (md.description or "").strip()[:1000]
+        except Exception:  # noqa: BLE001 - metadata is optional
+            pass
+        out.meta = {"extractor": "trafilatura", "url": url}
+        return out
+    except Exception:  # noqa: BLE001 - extraction must never raise
+        return None
+
+
 def _class_id_hint(el: Tag) -> float:
-    hints = f"{el.get('class') and ' '.join(el.get('class')) or ''} {el.get('id') or ''}"
+    cls = ' '.join(el.get('class') or [])
+    hints = f"{cls} {el.get('id') or ''}"
     score = 0.0
     if POSITIVE_HINTS.search(hints):
         score += 15.0
@@ -71,9 +108,15 @@ def _text_length(el: Tag) -> int:
 
 
 def extract_main_content(html: str, url: str = "") -> HtmlExtraction:
+    """Extract main content: trafilatura (optional extra, measured faster)
+    when installed, else the built-in readability-lite extractor."""
     out = HtmlExtraction()
     if not html or not html.strip():
         return out
+    if HAS_TRAFILATURA and url:
+        extracted = _try_trafilatura(html, url)
+        if extracted is not None:
+            return extracted
     try:
         soup = BeautifulSoup(html, "lxml")
     except Exception:  # noqa: BLE001

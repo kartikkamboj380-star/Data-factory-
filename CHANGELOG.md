@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.3.0 (2026-12-21)
+
+**General-topic planner, more real connectors, streaming HF rows, honest
+hardware profiles.**
+
+### Added
+- `datafactory create` UX: `--topic --target-size --language --record-types
+  --difficulty --quality --hardware --max-ram-mb --format --output`; `plan`
+  dry-run (plan + resource estimate, no collection); `doctor` hardware report.
+- General topic planner: subject taxonomies (~15 domains) + generic fallback
+  (topic nouns + generic axes), per-subtopic byte budgets, record-type and
+  difficulty parsing from natural-language instructions.
+- GitLab provider (REST API v4 project search + READMEs; `GITLAB_TOKEN`
+  optional; self-hosted via `base_url`), crates.io / NuGet / Maven Central
+  registry providers with language-aware selection.
+- Hugging Face provider streaming rows via the datasets-server rows API
+  (incremental pages, offset cursors, gated-dataset fallback to cards,
+  `HF_TOKEN` support).
+- Local provider: JSONL, JSON, CSV/TSV and Parquet inputs (row-group
+  streaming with pyarrow), instruction+output pair records.
+- `NOT_CHECKED` quality state; nested `source{}`/`quality{}` and
+  `prompt`/`content` fields in exported records.
+- Prompt-injection detection (weighted multi-signal, quarantine on threshold).
+- Hardware module: `HardwareProfile.detect`, collection budgets (disk ≤
+  min(3×target, 60% free), RAM ≤ 70% available), honest GPU reporting via
+  nvidia-smi, `doctor` command, orchestrator auto-tuning (batch size default
+  only; explicit config wins).
+- Run identity: `run_id`, engine version, git commit in every manifest;
+  complete effective-config sidecar (`effective_config.json`).
+- Coverage report (per-subtopic records vs budgets) and shortfall report with
+  concrete next steps when the target is missed.
+- Optional integrations, all measured and opt-in: trafilatura extractor
+  (preferred when installed), DataTrove adapter (`datatrove_read_jsonl`),
+  DuckDB SQL analytics (`duckdb_quality_report`). Extras `web`, `hf`,
+  `datatrove`, `duckdb`, `gpu`, `review` split from base.
+- `datafactory/integrations.py` with graceful `IntegrationUnavailable` errors.
+- Version consistency: package and `datafactory.__version__` both 0.3.0.
+
+### Changed
+- Web extraction prefers trafilatura (measured 1.3 ms/doc vs 2.7 ms for the
+  built-in readability-lite on the same fixtures; code blocks and boilerplate
+  behavior equal) and falls back gracefully when the extra is absent.
+- DataTrove deliberately NOT default: JsonlReader measured 0.122 s/10k docs
+  vs 0.031 s plain json.loads loop on this 2-CPU sandbox.
+- Provider registry selection prunes other-language registries (Rust plans
+  get crates.io, Java plans get Maven, .NET plans get NuGet).
+- Tests: 126 → 157 (provider fixtures, HF streaming pagination/gating,
+  hardware, planner taxonomies, local structured formats, prompt injection,
+  nested export schema, integrations, effective config).
+
+## 0.2.0 (2026-12-21)
 ## 0.2.0 — Quality & Trust upgrade
 
 ### Added

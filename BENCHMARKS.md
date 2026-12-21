@@ -4,6 +4,84 @@ All numbers below are actual runs on the documented hardware with the exact
 commands shown. No target was invented: where sources ran out, we report
 the actual measured size.
 
+## 0. v0.3 benchmarks (current code, 2026-12-21)
+
+**Hardware:** 2 vCPU, 3.9 GB RAM, ~19 GB free disk, Python 3.11.2, Linux 6.1
+(sandbox, CPU-only — **no GPU present; GPU paths were exercised only via
+honest fallback detection**, reported as `gpu: not available`).
+
+### Local deterministic benchmark (400-doc corpus, no network)
+
+```bash
+python -m datafactory.cli benchmark --profile standard
+```
+
+| Profile | Wall | Extracted | Exported | Accepted/s | Peak RSS |
+|---|---:|---:|---:|---:|---:|
+| standard | 0.95 s | 400 | 104 | 109.7 | 45.8 MB |
+| fast | 0.68 s | 400 | 105 | 154.8 | 45.7 MB |
+| strict | 0.90 s | 400 | 103 | 115.1 | 45.8 MB |
+
+(v0.2 measured 156.9/205.3/172.6 accepted/s with 30.7 MB peak RSS; the
+lower v0.3 throughput is the cost of the added prompt-injection scan and
+nested-schema export — the same corpus, same acceptance semantics.)
+
+### Live 10 MB smoke run (real PyPI + GitHub APIs)
+
+```bash
+datafactory create --topic "Python programming" --target-size 10MB \
+    --quality balanced --workdir /tmp/df-10mb --keep-raw
+```
+
+Exact command, run id and versions are recorded in the manifest
+(`/tmp/df-10mb/export/python-programming/manifest.json`,
+`run_id 0233f81a6320`, engine `0.3.0`, commit `77f5211`).
+
+| Metric | Measured |
+|---|---:|
+| Wall time | ~107 s |
+| Discovered / payloads | 344 / 285 (pypi + github; budget-stopped at target) |
+| Extracted → cleaned (typed children) | 301 → 1488 |
+| VERIFIED / LIKELY / UNCERTAIN / INVALID | 473 / 863 / 88 / 64 |
+| Exported | **1336 records, 19.46 MB** (target 10 MB reached — records carry structured fields) |
+| Quarantined at export | 152 (with reasons) |
+| Record types | coding_qa 657, docs_chunk 445, code 182, qa 52 |
+| Licenses (normalized) | MIT 536, Apache-2.0 137, GPL-3.0 71, BSD-3-Clause 42, CC0-1.0 27, … |
+| Reconciliation | ledger 1336 == recounted 1336, 0 malformed lines, invariants OK |
+| Providers | pypi: stopped_by_budget, github: stopped_by_budget, gitlab/docs/web: ok:0 (hosts not reachable from this sandbox) |
+| Coverage report | 14 planned subtopics, token-matched per-subtopic counts + honest `unmapped_records` |
+
+### 100 MB / 1 GB runs
+
+Not run in this session: the sandbox enforces 2 requests/s per host, so a
+100 MB live collection extrapolates to well over an hour of wall time and
+the 1 GB target exceeds the practical disk/time budget of the ephemeral
+sandbox. Nothing was estimated or fabricated — run the same command with
+`--target-size 100MB` on a networked host to reproduce (the pipeline is
+byte-budgeted and checkpointed).
+
+### Extractor comparison (measured, drove the trafilatura decision)
+
+Same 20-fixture corpus (tutorials with code, nav/footer boilerplate):
+
+| Extractor | Mean time/doc | Code kept | Boilerplate dropped |
+|---|---:|---|---|
+| trafilatura 2.4.0 (favor_recall, markdown) | 1.3 ms | yes | yes |
+| built-in readability-lite | 2.7 ms | yes | yes |
+
+Decision: trafilatura is used when installed (the `web` extra) with graceful
+fallback to the built-in extractor; never a hard dependency.
+
+### DataTrove evaluation (measured, drove the optional-not-default decision)
+
+| Loader | 10k JSONL docs |
+|---|---:|
+| DataTrove 0.11.0 JsonlReader | 0.122 s (14 extra deps installed) |
+| plain `json.loads` loop | 0.031 s |
+
+Decision: DataTrove ships as an optional adapter (`datafactory.integrations`),
+not a default path.
+
 ## 1. Reproducible local benchmark (no network)
 
 Command:

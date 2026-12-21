@@ -13,6 +13,10 @@ open-source projects:
 | [PyYAML](https://pyyaml.org/) | MIT (Python) | configuration files |
 | [pyarrow](https://arrow.apache.org/docs/python/) *(optional)* | Apache-2.0 | Parquet export with zstd compression |
 | [tree-sitter-languages](https://github.com/gristlabs/tree-sitter-languages) *(optional)* | MIT | syntax checks for non-Python code |
+| [trafilatura](https://github.com/adbar/trafilatura) *(optional, `web` extra)* | Apache-2.0 | preferred web main-content extractor (measured faster than the built-in fallback) |
+| [datatrove](https://github.com/huggingface/datatrove) *(optional, `datatrove` extra)* | Apache-2.0 | optional adapter for reading/writing through HF DataTrove pipelines (not a default path) |
+| [duckdb](https://duckdb.org/) *(optional, `duckdb` extra)* | MIT | in-process SQL analytics over exported datasets |
+| [datasketch](https://github.com/ekzhu/datasketch) *(optional)* | MIT | MinHash/LSH near-duplicate detection |
 
 ## Dev / CI tools
 

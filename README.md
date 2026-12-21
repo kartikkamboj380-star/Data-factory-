@@ -20,6 +20,22 @@ correct, and nothing is padded to hit a quota.
 
 ---
 
+## What is new in v0.3 (any-subject planner, more real connectors, honest hardware)
+
+| Area | Upgrade |
+|---|---|
+| **General topic planner** | Subject taxonomies for ~15 domains (Python, Rust, C#/.NET, Java, C++, JavaScript, SQL, math, GK, cybersecurity, Blender/3D, game development, history, …) plus a **generic fallback** (topic nouns + generic axes) so *any* topic gets subtopics, per-subtopic byte budgets and coverage reporting. Explicit "covering X, Y" lists win; nothing is hard-coded to one subject. |
+| **`create` UX** | `datafactory create --topic "Rust systems programming" --target-size 1GB --record-types qa,code --difficulty intermediate --quality strict --hardware auto --output run1` — no quoting gymnastics. `plan` dry-runs the plan + resource estimate (no collection), `doctor` prints the measured hardware report. |
+| **New real connectors** | **GitLab** REST API v4 (project search + READMEs, `GITLAB_TOKEN` optional, self-hosted via `base_url`), **crates.io**, **NuGet** and **Maven Central** search APIs — registry selection follows the requested language ecosystem. All fixture-tested against a local mock server. |
+| **HF streaming rows** | The Hugging Face provider streams **actual dataset rows** through the datasets-server `rows` API in incremental pages with offset cursors (never a full upfront download), falls back to dataset cards when a dataset is gated/unsupported, and uses `HF_TOKEN` for authorized access. Streaming still transfers data while consuming — see the honest note in the provider docs. |
+| **Local structured formats** | The `local` provider now ingests **JSONL, JSON, CSV/TSV and Parquet** (row-group streaming with the optional pyarrow extra) in addition to text/markdown/html — including `instruction`+`output` pair records. |
+| **Quality semantics** | New `NOT_CHECKED` state, nested `source{provider,url,repository_or_dataset,license,retrieved_at}` and `quality{status,checks_passed,checks_failed,evidence,reason_codes}` in every exported record, plus `prompt`/`content` convenience fields. **Prompt-injection detection** (weighted multi-signal) quarantines instruction-embedding attempts while keeping genuine security *discussion*. |
+| **Hardware modes** | `datafactory doctor` / `--hardware auto|cpu|gpu` with measured CPU/RAM/disk/GPU detection (GPU only via a visible `nvidia-smi`), derived worker/batch/RAM/disk budgets with caps, graceful honest fallback when no GPU exists, and the hardware profile recorded in every manifest. |
+| **Run identity & reproducibility** | Every manifest carries `run_id`, engine version and git commit; a complete **effective-config sidecar** (`effective_config.json`) is saved with each run. Coverage (per-subtopic) and shortfall reports state *why* a target was missed with concrete next steps. |
+| **Optional curation extras** | Evaluated with measurements, integrated as opt-ins: **trafilatura** (preferred web extractor — 1.3 ms/doc vs 2.7 ms for the built-in, equal fixture quality), **DataTrove** adapter (optional — measured 0.122 s/10k docs vs 0.031 s for a plain loop, so *not* the default), **DuckDB** SQL analytics over exports, **datasketch** MinHash, pyarrow Parquet. Base install stays CPU-light. Extras: `web`, `hf`, `datatrove`, `duckdb`, `parquet`, `gpu`, `review`. |
+
+---
+
 ## What is new in v0.2 (quality & trust upgrade)
 
 | Area | Upgrade |
@@ -48,16 +64,29 @@ Requires **Python ≥ 3.10** (tested on 3.11). CPU-only; no GPU needed.
 git clone <repo-url> Data-factory-
 cd Data-factory-
 pip install -r requirements.txt      # httpx, beautifulsoup4, lxml, PyYAML
-pip install pyarrow                  # optional: parquet export
+pip install pyarrow                  # optional: parquet export + local Parquet input
 pip install tree-sitter-languages    # optional: syntax checks for non-Python code
+pip install trafilatura              # optional: preferred web extractor
 pip install -e .                     # installs the `datafactory` command
+```
+
+Optional extras (kept separate so the base install stays CPU-light):
+
+```bash
+pip install -e ".[web]"        # trafilatura extractor
+pip install -e ".[parquet]"    # pyarrow
+pip install -e ".[hf]"         # datasets library (provider works without it)
+pip install -e ".[datatrove]"  # optional DataTrove adapter (see note above)
+pip install -e ".[duckdb]"     # SQL analytics over exports
+pip install -e ".[gpu]"        # torch (only useful when a GPU is present)
+pip install -e ".[review]"     # detect-secrets for content review
 ```
 
 For development:
 
 ```bash
 pip install pytest pytest-asyncio
-pytest tests/ -q                     # 126 tests, no external network needed
+pytest tests/ -q                     # 157 tests, no external network needed
 ```
 
 ---
@@ -71,9 +100,19 @@ datafactory init --path config/default.yaml
 # 2. list the built-in data sources
 datafactory providers
 
-# 3. run a job
+# 3. create a dataset (primary entry point - topic first, no quoting)
+datafactory create --topic "Python programming beginner to advanced" \
+    --target-size "500 MB" --quality strict --output workdir
+
+# or the classic natural-language instruction
 datafactory run "Create a 500 MB Python programming dataset" \
     --target-size "500 MB" --quality strict
+
+# dry-run: show the plan + resource estimate without collecting anything
+datafactory plan --topic "Rust systems programming" --target-size 1GB
+
+# check the hardware/resources the run will use (CPU, RAM, disk, GPU)
+datafactory doctor
 
 # inspect / validate / clean up afterwards
 datafactory inspect --workdir workdir
@@ -88,13 +127,25 @@ datafactory report --workdir workdir
 More real commands:
 
 ```bash
-datafactory run "Create an Indian GK dataset in Hindi and English" \
-    --language hi,en --region IN --target-size "200 MB"
-datafactory run "Create a C# dataset covering .NET, OOP, LINQ and debugging" \
-    --quality strict --target-size "300 MB"
-datafactory run "Build a mixed instruction dataset" --adapter chat     # fine-tuning format
-datafactory run "Collect from local files" --provider local \
-    --workdir local-job          # set collect.cache_dir/provider paths in config
+datafactory create --topic "Indian GK" --language hi,en --record-types qa \
+    --difficulty beginner --target-size "200 MB" --output gk-run
+
+datafactory create --topic "C# and .NET covering LINQ and ASP.NET" \
+    --quality strict --record-types qa,code --output csharp-run
+
+datafactory create --topic "Rust systems programming" \
+    --record-types qa,code,explanation --difficulty intermediate \
+    --format jsonl --format parquet --output rust-run
+
+datafactory create --topic "Python async programming" \
+    --hardware auto --max-ram-mb 2048 --output async-run
+
+# fine-tuning adapter export
+datafactory run "Build a mixed instruction dataset" --adapter chat
+
+# offline local collection (JSONL/JSON/CSV/Parquet/text) - set paths in config
+datafactory create --topic "Python notes" --provider local \
+    --output local-job      # provider_options.local.paths = ["/data/in"]
 ```
 
 Pause any running job with **Ctrl+C** (SIGINT) — it checkpoints and exits.
@@ -193,7 +244,8 @@ datafactory/
 ├── config.py              # layered config: defaults → YAML → env → CLI
 ├── records.py             # canonical Record (typed fields + quality states)
 ├── agent/                 # planner · llm (optional) · tools · orchestrator
-├── discovery/             # provider registry: pypi npm github hf cc docs web local
+├── discovery/             # provider registry: pypi npm github gitlab hf cc docs web
+│                          # crates nuget maven local
 ├── collect/               # fetcher · ratelimit · robots · crawler · sitemap
 │                          # archive_safe (streaming + sandboxed extraction)
 ├── extract/               # html readability · JSON APIs · structuring (typed records)
@@ -254,10 +306,18 @@ Example exported record (canonical v2 schema):
               "code_language": "python", "explanation": "…" },
   "topic": "How to reverse a linked list", "subtopic": "",
   "difficulty": "intermediate", "language": "en",
+  "prompt": "How do you reverse a linked list in Python?",
+  "content": "Iterate…",
   "source_url": "https://…", "source_provider": "github",
   "license": "MIT", "verdict": "VERIFIED",
-  "verdict_reasons": ["primary_source_complete_provenance"],
-  "verification_evidence": [{"validator": "syntax_check", "status": "PASS", …}]
+  "source": { "provider": "github", "url": "https://…",
+               "repository_or_dataset": "user/repo",
+               "license": "MIT", "retrieved_at": "2026-12-21T…" },
+  "quality": { "status": "VERIFIED",
+                "checks_passed": ["syntax_check"],
+                "checks_failed": [],
+                "evidence": [{"validator": "syntax_check", "status": "PASS", …}],
+                "reason_codes": ["primary_source_complete_provenance"] }
 }
 ```
 
@@ -286,6 +346,9 @@ Layered: built-in defaults → `config/*.yaml` → environment
 | `export.formats` | `[jsonl]` | jsonl/json/csv/txt/parquet |
 | `export.adapter_format` | `""` | `""` \| `chat` \| `instruction_io` |
 | `languages` / `region` | `""` | natural-language scope / regional context (e.g. `hi,en`, `IN`) |
+| `record_types` | `[]` | restrict export record types (`qa`, `code`, …) |
+| `difficulty` | `""` | beginner/intermediate/advanced/expert focus |
+| `hardware_mode` / `max_ram_mb` | `auto` / `0` | hardware profile + RAM cap |
 | `network.per_host_rps` | `2.0` | polite per-host rate limit |
 | `llm.enabled` | `false` | optional LLM plan refinement |
 
@@ -326,13 +389,15 @@ correctness gate for records.
 ## Tests
 
 ```bash
-pytest tests/ -q            # 126 tests: unit + integration (local HTTP fixtures)
+pytest tests/ -q            # 157 tests: unit + integration (local HTTP fixtures)
 ```
 
 Covered: all regression cases (R1–R8), structured extraction, code
 verification + sandbox, schemas + adapters, quality policy gates, metrics
 invariants + file reconciliation, archive safety (truncation, traversal,
-symlinks, checksums), content-addressed cache, local provider, benchmark
+symlinks, checksums), content-addressed cache, local provider (text +
+JSONL/JSON/CSV/Parquet), GitLab/crates/NuGet/Maven/HF-streaming fixtures,
+prompt-injection defense, hardware profiles, planner taxonomies, benchmark
 consistency, retention cleanup, resume idempotence, crawler/robots/sitemap
 against a local server, and full pipeline runs including budget-stop.
 

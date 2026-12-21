@@ -42,11 +42,18 @@ class CleanResult:
 class CleanPipeline:
     def __init__(self, cfg: QualityConfig, index: DedupIndex,
                  topic_keywords: list[str] | None = None,
-                 min_relevance: float = 0.0):
+                 min_relevance: float = 0.0,
+                 record_types: list[str] | None = None,
+                 difficulty: str = ""):
         self.cfg = cfg
         self.index = index
         self.keywords = topic_keywords or []
         self.min_relevance = min_relevance
+        # requested record types (empty = keep everything produced) and the
+        # difficulty focus used to annotate typed records
+        self.record_types = {t.strip().lower() for t in (record_types or [])
+                             if t.strip() and t.strip().lower() != "mixed"}
+        self.difficulty = (difficulty or "").strip().lower()
         self.hasher = MinHasher(num_perm=cfg.minhash_num_perm,
                                 bands=cfg.minhash_bands)
         self._seen_exact: set[str] = set()   # in-run exact cache (bounded)
@@ -86,6 +93,7 @@ class CleanPipeline:
         qc.check_language(rec.text, self.cfg.languages_allowed, res)
         qc.check_relevance(rec.text, self.keywords, self.min_relevance, res)
         qc.check_contamination(rec.text, res, title=rec.title)
+        qc.check_prompt_injection(rec.text, res)
         if self.cfg.enable_contradiction_check:
             qc.check_contradiction(rec.text, res)
         if not res.ok:
@@ -110,6 +118,22 @@ class CleanPipeline:
 
         # 5) structure into typed children; dedup each on task content
         children = structure_records(rec)
+        if self.record_types:
+            wanted = set(self.record_types)
+            typed = [c for c in children if c.record_type in wanted]
+            # keep at least the parent-as-docs_chunk when nothing matches
+            if not typed and "document" in wanted:
+                typed = [c for c in children
+                         if c.record_type == "docs_chunk"]
+            if not typed:
+                out.add_stat("reject:record_type_filtered")
+                out.add_stat("rejected")
+                return
+            children = typed
+        if self.difficulty and self.difficulty != "mixed":
+            for child in children:
+                if not child.difficulty:
+                    child.difficulty = self.difficulty
         kept_any = False
         for child in children:
             if self._child_is_duplicate(child, out):

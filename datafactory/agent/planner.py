@@ -71,10 +71,14 @@ _INDIAN_CONTEXT_RE = re.compile(
 
 # package registries only make sense for their own ecosystems
 _REGISTRY_LANGUAGES = {"pypi": {"python"}, "npm": {"javascript", "typescript",
-                                                    "node", "react"}}
+                                                    "node", "react"},
+                       "crates": {"rust"}, "nuget": {"c#", "csharp", ".net",
+                                                     "dotnet", "f#"},
+                       "maven": {"java", "kotlin", "scala", "jvm"}}
 
 _PROVIDER_BY_TYPE: dict[str, list[str]] = {
-    "programming": ["github", "pypi", "npm", "docs", "web"],
+    "programming": ["github", "gitlab", "pypi", "npm", "crates", "nuget",
+                    "maven", "docs", "web"],
     "qa": ["github", "web", "huggingface", "npm"],
     "instruction": ["huggingface", "github", "web", "npm"],
     "conversational": ["huggingface", "web", "github"],
@@ -109,8 +113,13 @@ class Plan:
     notes: list[str] = field(default_factory=list)
     # short human/topic label placed on records (NEVER the whole prompt)
     topic_label: str = ""
-    # subtopic coverage plan (e.g. ["linked lists", "sorting", ...])
+    # subtopic coverage plan with per-subtopic byte budgets
     subtopics: list[str] = field(default_factory=list)
+    subtopic_budgets: dict[str, int] = field(default_factory=dict)
+    # requested record types ("mixed" = all the type planner produces) and
+    # difficulty focus; empty/unspecified means no filtering
+    record_types: list[str] = field(default_factory=list)
+    difficulty: str = ""            # beginner|intermediate|advanced|expert|mixed|""
     # natural-language scope ("hi,en") and regional context ("IN")
     languages: str = ""
     region: str = ""
@@ -134,6 +143,9 @@ class Plan:
             "notes": self.notes,
             "topic_label": self.topic_label,
             "subtopics": self.subtopics,
+            "subtopic_budgets": self.subtopic_budgets,
+            "record_types": self.record_types,
+            "difficulty": self.difficulty,
             "languages": self.languages,
             "region": self.region,
             "quality_profile": self.quality_profile,
@@ -157,6 +169,9 @@ class Plan:
             notes=d.get("notes", []),
             topic_label=d.get("topic_label", ""),
             subtopics=list(d.get("subtopics", [])),
+            subtopic_budgets=dict(d.get("subtopic_budgets", {})),
+            record_types=list(d.get("record_types", [])),
+            difficulty=d.get("difficulty", ""),
             languages=d.get("languages", ""),
             region=d.get("region", ""),
             quality_profile=d.get("quality_profile", "balanced"),
@@ -240,15 +255,20 @@ def parse_instruction(instruction: str,
     # ----------------------------------------------------- topic label
     topic_label = _topic_label(topic)
     subtopics = _subtopic_plan(topic, dataset_type, language)
+    subtopic_budgets = allocate_subtopic_budgets(subtopics, target_bytes)
 
     # ----------------------------------------------------------- providers
     base_list = list(_PROVIDER_BY_TYPE.get(dataset_type,
                                            _PROVIDER_BY_TYPE["general"]))
     if language:
         # drop registries that belong to a different language ecosystem
+        lang_aliases = {"csharp": "c#", "cpp": "c++", "dotnet": ".net",
+                        "golang": "go"}
+        lang_norm = lang_aliases.get(language, language)
         base_list = [
             x for x in base_list
             if x not in _REGISTRY_LANGUAGES
+            or lang_norm in _REGISTRY_LANGUAGES[x]
             or language in _REGISTRY_LANGUAGES[x]
         ]
         # language ecosystems map to preferred sources (present or added)
@@ -277,7 +297,47 @@ def parse_instruction(instruction: str,
             rationale=_rationale(name, dataset_type, language)))
 
     # ------------------------------------------------------------- export
+    # -------------------------------------- record types / difficulty / formats
+    record_types = list(cfg.record_types)
+    m = re.search(r"(?i)\brecord\s*types?\b[:\s]*([a-z_,\s]+)", text)
+    if not m:
+        m = re.search(r"(?i)\bwith\s+([a-z_,\s]+?)\s+records?\b", text)
+    if m:
+        known = {"qa", "question", "answering", "code", "coding", "explanation",
+                 "explanations", "tutorial", "tutorials", "document",
+                 "documents", "docs", "gk", "math", "reasoning",
+                 "instruction", "instructions", "conversation", "summary",
+                 "summaries"}
+        aliases = {"question": "qa", "answering": "qa", "coding": "code",
+                   "explanations": "explanation", "tutorials": "tutorial",
+                   "documents": "document", "docs": "document",
+                   "instructions": "instruction", "summaries": "summary"}
+        requested = [t.strip() for t in re.split(r"[,\s]+", m.group(1))
+                     if t.strip() and t.strip() in known]
+        requested = [aliases.get(t, t) for t in requested]
+        if requested and "mixed" not in record_types:
+            record_types = requested
+            notes.append("record types from instruction: "
+                         + ", ".join(record_types))
+    difficulty = cfg.difficulty
+    dm = re.search(r"(?i)\b(beginner|intermediate|advanced|expert)\s+"
+                   r"difficulty", text) or \
+        re.search(r"(?i)difficulty\s*[:=]\s*(beginner|intermediate|advanced|"
+                   r"expert)", text)
+    if dm:
+        difficulty = (dm.group(1) or dm.group(2) or "").lower()
+
     export_formats = list(cfg.export.formats)
+    fm = re.search(r"(?i)\bas\s+((?:jsonl|json|csv|txt|parquet|arrow)"
+                   r"(?:[\s,]+and[\s,]+(?:jsonl|json|csv|txt|parquet|arrow))*)"
+                   r"\b", text)
+    if fm:
+        fmts = [t.strip() for t in re.split(r"[\s,]+and[\s,]+|[\s,]+",
+                                            fm.group(1)) if t.strip()]
+        if fmts:
+            export_formats = fmts
+            notes.append("export formats from instruction: "
+                         + ", ".join(fmts))
     if target_bytes >= 1_000_000_000 and "parquet" not in export_formats:
         export_formats.append("parquet")  # columnar for large datasets
         notes.append("large target: added parquet export format")
@@ -302,6 +362,9 @@ def parse_instruction(instruction: str,
         notes=notes,
         topic_label=topic_label,
         subtopics=subtopics,
+        subtopic_budgets=subtopic_budgets,
+        record_types=record_types,
+        difficulty=difficulty,
         languages=language_cfg,
         region=region,
         quality_profile=cfg.quality_profile,
@@ -318,12 +381,17 @@ def _ordered(items: list[str], order: list[str]) -> list[str]:
 def _rationale(provider: str, dataset_type: str, language: str) -> str:
     reasons = {
         "github": "README/docs search via GitHub API (code samples, docs)",
+        "gitlab": "GitLab project search + READMEs (docs & examples)",
         "pypi": "PyPI package long descriptions (Python docs/tutorials)",
         "npm": "npm package READMEs (JS/TS docs & examples)",
+        "crates": "crates.io metadata & descriptions (Rust ecosystem)",
+        "nuget": "NuGet search metadata & descriptions (.NET ecosystem)",
+        "maven": "Maven Central artifact metadata (JVM ecosystem)",
         "docs": "deep crawl of documentation-shaped pages (sitemap-first)",
         "web": "search-driven open web crawl for tutorials/QA content",
-        "huggingface": "open dataset discovery & dataset cards",
+        "huggingface": "open dataset discovery, cards & STREAMING rows",
         "commoncrawl": "large web archive (CDX + WARC) for scale",
+        "local": "user-provided local files (offline)",
     }
     return reasons.get(provider, "")
 
@@ -338,30 +406,152 @@ def _topic_label(topic: str) -> str:
     return (label[:60] or "general")
 
 
+# --------------------------------------------------------------------
+# Subtopic taxonomies.  Examples of the planner adapting to a subject — the
+# generic planner below handles ANY topic not listed here (explicit
+# "covering X, Y" lists and keyword buckets always win over these defaults).
+TOPIC_TAXONOMIES: dict[str, list[str]] = {
+    "python": [
+        "syntax and fundamentals", "data types and control flow",
+        "functions and modules", "classes and OOP", "exceptions",
+        "files and serialization", "iterators and generators",
+        "standard library", "testing and debugging",
+        "packaging and environments", "typing and async", "performance",
+        "security", "frameworks and practical projects",
+    ],
+    "rust": [
+        "ownership and borrowing", "lifetimes", "types and traits",
+        "error handling", "collections", "iterators", "concurrency",
+        "async", "cargo", "testing", "unsafe rust", "performance",
+        "ffi and systems programming",
+    ],
+    "c#": [
+        "language basics", "linq", "asp.net", "oop and interfaces",
+        "generics", "async/await", "exception handling", "entity framework",
+        "unit testing", "debugging and diagnostics", "net apis",
+    ],
+    ".net": [
+        "language basics", "linq", "asp.net", "oop and interfaces",
+        "generics", "async/await", "exception handling", "entity framework",
+        "unit testing", "debugging and diagnostics", "net apis",
+    ],
+    "javascript": [
+        "syntax and fundamentals", "dom and browser apis", "async and promises",
+        "es6+ features", "node.js", "typescript", "react", "testing",
+        "error handling", "modules and tooling",
+    ],
+    "java": [
+        "syntax and fundamentals", "oop", "collections", "generics",
+        "streams and lambdas", "concurrency", "jvm and memory",
+        "spring framework", "unit testing", "build tools",
+    ],
+    "c++": [
+        "syntax and fundamentals", "pointers and memory", "classes and RAII",
+        "templates", "stl", "concurrency", "move semantics", "modern c++",
+        "testing", "performance",
+    ],
+    "sql": [
+        "select basics", "joins", "aggregations", "subqueries", "indexes",
+        "transactions", "window functions", "database design", "optimization",
+    ],
+    "math": [
+        "arithmetic", "pre-algebra", "algebra", "geometry", "trigonometry",
+        "precalculus", "calculus", "linear algebra", "probability",
+        "statistics", "discrete mathematics", "proofs",
+    ],
+    "gk": [
+        "geography", "history", "constitution and polity", "economy",
+        "science and technology", "culture", "environment", "sports",
+        "current affairs", "world affairs",
+    ],
+    "indian gk": [
+        "indian geography", "indian history", "constitution and polity",
+        "indian economy", "science and technology", "indian culture",
+        "environment", "sports", "current affairs",
+    ],
+    "cybersecurity": [
+        "network fundamentals", "threat models", "web security",
+        "authentication and authorization", "cryptography basics",
+        "secure coding", "incident response", "defensive monitoring",
+        "vulnerability management", "security operations",
+    ],
+    "blender": [
+        "interface and navigation", "mesh modelling", "materials and shading",
+        "lighting", "animation", "modifiers", "sculpting", "rendering",
+        "geometry nodes", "game asset workflow",
+    ],
+    "3d": [
+        "interface and navigation", "mesh modelling", "materials and shading",
+        "lighting", "animation", "modifiers", "sculpting", "rendering",
+        "geometry nodes", "game asset workflow",
+    ],
+    "game development": [
+        "game loops and architecture", "physics", "sprite and asset pipeline",
+        "input handling", "level design", "audio", "optimization",
+        "engines and frameworks", "shaders basics", "prototyping",
+    ],
+    "history": [
+        "ancient history", "medieval history", "early modern history",
+        "modern history", "political history", "social and economic history",
+        "historiography", "primary sources",
+    ],
+}
+
+# keyword buckets for topics without a curated taxonomy: map instruction
+# nouns to generic-but-useful coverage axes
+_GENERIC_TAXONOMY = [
+    "fundamentals and concepts", "core techniques", "tools and workflow",
+    "examples and practice", "common problems and solutions",
+    "reference and terminology", "intermediate topics", "advanced topics",
+]
+
+
 def _subtopic_plan(topic: str, dataset_type: str,
                    language: str) -> list[str]:
-    """A small coverage plan: subtopics inferred from the instruction."""
+    """Coverage plan for a topic: curated taxonomy > explicit list > generic.
+
+    Explicit "covering X, Y and Z" lists in the instruction always win.
+    """
     text = topic.lower()
-    known: dict[str, list[str]] = {
-        "programming": ["data structures", "algorithms", "functions",
-                        "classes and objects", "error handling",
-                        "standard library", "debugging", "best practices"],
-        "gk": ["history", "geography", "polity", "science", "culture",
-               "current affairs"],
-        "math_science": ["arithmetic", "algebra", "geometry", "calculus",
-                         "statistics"],
-        "qa": ["factual questions", "explanations", "comparisons",
-               "how-to"],
-        "general": ["tutorials", "concepts", "examples", "reference"],
-    }
-    subs = list(known.get(dataset_type, known["general"]))
-    # explicit "covering X, Y and Z" lists
+    # 1) explicit list in the instruction
     m = re.search(r"(?:cover(?:ing|s)?|includes?|containing)\s+(.+)$", text)
     if m:
-        explicit = [s.strip(" .,") for s in re.split(r",| and |/", m.group(1))
-                    if 3 < len(s.strip(" .,")) < 40]
-        subs = explicit[:8] or subs
+        explicit = [s.strip(" .,") for s in re.split(r",| and |/",
+                                                     m.group(1))
+                    if 2 < len(s.strip(" .,")) < 40]
+        if explicit:
+            return explicit[:12]
+    # 2) curated taxonomy by best keyword overlap with the topic
+    best_key, best_hits = "", 0
+    for key, subs in TOPIC_TAXONOMIES.items():
+        hits = sum(1 for w in key.split() if w in text)
+        if hits > best_hits:
+            best_key, best_hits = key, hits
+    if best_hits:
+        return list(TOPIC_TAXONOMIES[best_key])
+    # 3) generic coverage axes scaled to the topic's noun phrases
+    nouns = [w for w in re.findall(r"[a-z][a-z+#.]{2,}", text)
+             if w not in {"dataset", "create", "high", "quality", "about",
+                          "with", "from", "beginner", "advanced", "covering",
+                          "containing", "includes", "expert"}][:4]
+    subs: list[str] = list(nouns)
+    subs += [axis for axis in _GENERIC_TAXONOMY
+             if len(subs) < 8]
     return subs[:8]
+
+
+def allocate_subtopic_budgets(subtopics: list[str],
+                              target_bytes: int) -> dict[str, int]:
+    """Split the target byte budget across subtopics (equal shares).
+
+    Over-collection in one subtopic is prevented by reporting coverage vs
+    budget during the run; the split is a planning heuristic, not a hard
+    cap (never discard good records just to enforce a quota).
+    """
+    if not subtopics:
+        return {}
+    share = max(1, int(target_bytes / len(subtopics)))
+    return {s: share for s in subtopics}
 
 
 def apply_config_overrides(plan: Plan, cfg: Config) -> Plan:
@@ -379,6 +569,10 @@ def apply_config_overrides(plan: Plan, cfg: Config) -> Plan:
         plan.languages = cfg.languages
     if cfg.region:
         plan.region = cfg.region
+    if cfg.record_types:
+        plan.record_types = list(cfg.record_types)
+    if cfg.difficulty:
+        plan.difficulty = cfg.difficulty
     if cfg.dataset_name and cfg.dataset_name != "dataset":
         plan.dataset_name = cfg.dataset_name
     if cfg.providers:

@@ -57,7 +57,8 @@ class StageWriter:
         self._bytes_written = os.path.getsize(self._part_path(index))
 
     def _rotate_if_needed(self, incoming: int) -> None:
-        if self._bytes_written > 0 and self._bytes_written + incoming > self.shard_bytes:
+        if (self._bytes_written > 0
+                and self._bytes_written + incoming > self.shard_bytes):
             self._index += 1
             self._open_part(self._index)
 
@@ -261,7 +262,8 @@ class DedupIndex:
     def counts(self) -> dict[str, int]:
         with self._lock:
             e = self._conn.execute("SELECT COUNT(*) FROM exact").fetchone()[0]
-            b = self._conn.execute("SELECT COUNT(DISTINCT sig) FROM bands").fetchone()[0]
+            b = self._conn.execute(
+                "SELECT COUNT(DISTINCT sig) FROM bands").fetchone()[0]
         return {"exact": e, "band_signatures": b}
 
     def close(self) -> None:

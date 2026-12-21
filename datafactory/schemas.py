@@ -112,7 +112,7 @@ def validate_record(rec: Record) -> list[str]:
     if rec.schema_version != SCHEMA_VERSION:
         issues.append("schema:version_mismatch")
     if rec.verdict not in {"VERIFIED", "LIKELY", "UNCERTAIN", "INVALID",
-                           "NOT_RUN", "PENDING"}:
+                           "NOT_RUN", "NOT_CHECKED", "PENDING"}:
         issues.append("schema:bad_verdict")
 
     spec = _RECORD_TYPES.get(rtype)
@@ -241,18 +241,52 @@ def to_chat_messages(rec: Record) -> dict[str, Any] | None:
     }
 
 
+def _prompt_of(rec: Record) -> str:
+    """Model-facing question/instruction for typed records ('' when N/A)."""
+    f = rec.fields
+    for key in ("question", "instruction"):
+        val = f.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return ""
+
+
+def _content_of(rec: Record) -> str:
+    """Model-facing answer/explanation ('' when the text IS the content)."""
+    f = rec.fields
+    for key in ("answer", "output", "explanation"):
+        val = f.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    if rec.record_type in ("qa", "gk", "math", "reasoning", "instruction",
+                           "coding_qa"):
+        return ""
+    return rec.text
+
+
 def export_view(rec: Record) -> dict[str, Any]:
     """Canonical public export schema (stable field order).
 
-    Content fields first, structured payload, then provenance and quality —
-    the whole record is machine-checkable via :func:`validate_record`.
+    Content fields first (prompt/content convenience + typed fields), then
+    provenance (flat + nested ``source``), then quality (flat verdict +
+    nested ``quality`` with per-check evidence).  Machine-checkable via
+    :func:`validate_record`.  Optional unavailable fields are ``''``/``[]``
+    (never fabricated values).
     """
+    checks_passed = [e["validator"] for e in rec.verification_evidence
+                     if e.get("status") == "PASS"]
+    checks_failed = [e["validator"] for e in rec.verification_evidence
+                     if e.get("status") == "FAIL"]
+    prompt = _prompt_of(rec)
+    content = _content_of(rec)
     return {
         "id": rec.id,
         "record_type": rec.record_type,
         "schema_version": rec.schema_version,
         "text": rec.text,
         "title": rec.title,
+        "prompt": prompt,
+        "content": content,
         "fields": rec.fields,
         "topic": rec.topic,
         "subtopic": rec.subtopic,
@@ -264,9 +298,23 @@ def export_view(rec: Record) -> dict[str, Any]:
         "source_provider": rec.source_provider,
         "source_host": rec.source_host,
         "source_id": rec.source_id,
+        "source": {
+            "provider": rec.source_provider,
+            "url": rec.source_url,
+            "repository_or_dataset": rec.source_id,
+            "license": rec.license,
+            "retrieved_at": rec.collected_at,
+        },
         "license": rec.license,
         "collected_at": rec.collected_at,
         "verdict": rec.verdict,
+        "quality": {
+            "status": rec.verdict,
+            "checks_passed": checks_passed,
+            "checks_failed": checks_failed,
+            "evidence": rec.verification_evidence,
+            "reason_codes": list(rec.verdict_reasons),
+        },
         "verdict_reasons": rec.verdict_reasons,
         "quality_scores": rec.quality_scores,
         "verification_evidence": rec.verification_evidence,
