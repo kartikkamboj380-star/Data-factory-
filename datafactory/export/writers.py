@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..formats import TASK_COLUMNS, clean_view, provenance_view
 from ..records import Record
 
 log = logging.getLogger("datafactory.export")
@@ -29,12 +30,15 @@ class ShardWriter:
     """Base class: rotates output files at ``shard_bytes``."""
 
     def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
-                 suffix: str):
+                 suffix: str, task_format: str = "auto",
+                 inline_provenance: bool = False):
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.basename = basename
         self.shard_bytes = max(1, shard_bytes)
         self.suffix = suffix
+        self.task_format = task_format        # spec §6 task schema selector
+        self.inline_provenance = inline_provenance  # legacy merged view
         self._index = 0
         self._fh: Any = None
         self._bytes = 0
@@ -103,29 +107,45 @@ class ShardWriter:
         self.close()
 
 
-def _public_fields(rec: Record) -> dict[str, Any]:
-    """Export schema: content + provenance + quality (stable field order)."""
-    return {
-        "id": rec.id,
-        "text": rec.text,
-        "title": rec.title,
-        "content_type": rec.content_type,
-        "language": rec.language,
-        "topic": rec.topic,
-        "source_url": rec.source_url,
-        "source_provider": rec.source_provider,
-        "source_host": rec.source_host,
-        "source_id": rec.source_id,
-        "license": rec.license,
-        "collected_at": rec.collected_at,
-        "verdict": rec.verdict,
-        "verdict_reasons": rec.verdict_reasons,
-        "quality_scores": rec.quality_scores,
-        "origin": rec.origin,
-    }
+def _public_fields(rec: Record, task_format: str = "auto",
+                   inline_provenance: bool = False) -> dict[str, Any]:
+    """Clean model-facing task view (spec §4/§6).
+
+    Default layout carries ONLY task-schema fields; crawler annotations
+    live in the separate provenance sidecar.  ``inline_provenance=True``
+    restores the legacy merged layout for old consumers.
+    """
+    return clean_view(rec, fmt=task_format, inline_provenance=inline_provenance)
 
 
 class JsonlWriter(ShardWriter):
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 task_format: str = "auto",
+                 inline_provenance: bool = False):
+        super().__init__(out_dir, basename, shard_bytes, ".jsonl",
+                         task_format=task_format,
+                         inline_provenance=inline_provenance)
+
+    def _open_fh(self, path: Path):
+        return open(path, "a", encoding="utf-8")
+
+    def _close_fh(self, fh: Any) -> None:
+        fh.close()
+
+    def write(self, record: Record) -> int:
+        line = json.dumps(_public_fields(record, self.task_format,
+                                         self.inline_provenance),
+                          ensure_ascii=False, separators=(",", ":")) + "\n"
+        data = line.encode("utf-8")
+        self._maybe_rotate(len(data))
+        self._fh.write(line)
+        self._record_written(len(data))
+        return len(data)
+
+
+class ProvenanceWriter(ShardWriter):
+    """Sidecar audit view (spec §4): URL/license/hash/verdict per record."""
+
     def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
         super().__init__(out_dir, basename, shard_bytes, ".jsonl")
 
@@ -136,7 +156,7 @@ class JsonlWriter(ShardWriter):
         fh.close()
 
     def write(self, record: Record) -> int:
-        line = json.dumps(_public_fields(record), ensure_ascii=False,
+        line = json.dumps(provenance_view(record), ensure_ascii=False,
                           separators=(",", ":")) + "\n"
         data = line.encode("utf-8")
         self._maybe_rotate(len(data))
@@ -148,8 +168,12 @@ class JsonlWriter(ShardWriter):
 class JsonWriter(ShardWriter):
     """One JSON array per shard (still bounded by shard size)."""
 
-    def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
-        super().__init__(out_dir, basename, shard_bytes, ".json")
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 task_format: str = "auto",
+                 inline_provenance: bool = False):
+        super().__init__(out_dir, basename, shard_bytes, ".json",
+                         task_format=task_format,
+                         inline_provenance=inline_provenance)
         self._first = True
 
     def _open_fh(self, path: Path):
@@ -164,7 +188,9 @@ class JsonWriter(ShardWriter):
         fh.close()
 
     def write(self, record: Record) -> int:
-        body = "  " + json.dumps(_public_fields(record), ensure_ascii=False)
+        body = "  " + json.dumps(_public_fields(record, self.task_format,
+                                                self.inline_provenance),
+                                 ensure_ascii=False)
         data = body.encode("utf-8")
         self._maybe_rotate(len(data) + 3)
         chunk = body if self._first else ",\n" + body
@@ -175,12 +201,16 @@ class JsonWriter(ShardWriter):
 
 
 class CsvWriter(ShardWriter):
-    COLUMNS = ["id", "title", "text", "content_type", "language", "topic",
-               "source_url", "source_provider", "source_id", "license",
-               "collected_at", "verdict", "origin"]
+    # Union of all task-schema columns (+ id join key): records only fill
+    # the columns of their own schema; provenance lives in the sidecar.
+    COLUMNS = list(TASK_COLUMNS)
 
-    def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
-        super().__init__(out_dir, basename, shard_bytes, ".csv")
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 task_format: str = "auto",
+                 inline_provenance: bool = False):
+        super().__init__(out_dir, basename, shard_bytes, ".csv",
+                         task_format=task_format,
+                         inline_provenance=inline_provenance)
         self._csv: Any = None
 
     def _open_fh(self, path: Path):
@@ -197,7 +227,7 @@ class CsvWriter(ShardWriter):
 
     def write(self, record: Record) -> int:
         import io as _io
-        d = _public_fields(record)
+        d = _public_fields(record, self.task_format, self.inline_provenance)
         row = [d.get(c, "") for c in self.COLUMNS]
         row = [json.dumps(v, ensure_ascii=False) if isinstance(
             v, (list, dict)) else v for v in row]
@@ -211,10 +241,14 @@ class CsvWriter(ShardWriter):
 
 
 class TxtWriter(ShardWriter):
-    """Plain text: one document per shard separated by a record marker."""
+    """Plain text: clean content only — no crawler annotations (spec §4)."""
 
-    def __init__(self, out_dir: Path, basename: str, shard_bytes: int):
-        super().__init__(out_dir, basename, shard_bytes, ".txt")
+    def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
+                 task_format: str = "auto",
+                 inline_provenance: bool = False):
+        super().__init__(out_dir, basename, shard_bytes, ".txt",
+                         task_format=task_format,
+                         inline_provenance=inline_provenance)
 
     def _open_fh(self, path: Path):
         return open(path, "a", encoding="utf-8")
@@ -223,11 +257,12 @@ class TxtWriter(ShardWriter):
         fh.close()
 
     def write(self, record: Record) -> int:
-        block = (f"\n\n{'=' * 70}\nID: {record.id}\n"
-                 f"SOURCE: {record.source_url}\n"
-                 f"LICENSE: {record.license or 'unknown'}\n"
-                 f"VERDICT: {record.verdict}\n{'=' * 70}\n"
-                 f"{record.text}\n")
+        d = _public_fields(record, self.task_format, self.inline_provenance)
+        title = str(d.get("title") or d.get("prompt") or "").strip()
+        content = (d.get("content") or d.get("code")
+                   or d.get("answer") or d.get("output") or record.text)
+        head = f"{title}\n\n" if title else ""
+        block = f"\n\n{'=' * 70}\n{head}{content}\n"
         data = block.encode("utf-8")
         self._maybe_rotate(len(data))
         self._fh.write(block)
@@ -238,13 +273,14 @@ class TxtWriter(ShardWriter):
 class ParquetWriter(ShardWriter):
     """Row-grouped parquet writer (buffered in small batches)."""
 
-    FIELDS = ["id", "text", "title", "content_type", "language", "topic",
-              "source_url", "source_provider", "source_host", "source_id",
-              "license", "collected_at", "verdict", "origin"]
+    FIELDS = list(TASK_COLUMNS)     # union of task schemas (spec §6)
 
     def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
-                 batch_rows: int = 5000):
-        super().__init__(out_dir, basename, shard_bytes, ".parquet")
+                 batch_rows: int = 5000, task_format: str = "auto",
+                 inline_provenance: bool = False):
+        super().__init__(out_dir, basename, shard_bytes, ".parquet",
+                         task_format=task_format,
+                         inline_provenance=inline_provenance)
         if not HAS_PARQUET:
             raise RuntimeError("pyarrow is not installed; parquet export "
                                "requires the 'parquet' extra")
@@ -281,7 +317,7 @@ class ParquetWriter(ShardWriter):
         self._buffer = []
 
     def write(self, record: Record) -> int:
-        d = _public_fields(record)
+        d = _public_fields(record, self.task_format, self.inline_provenance)
         row = {k: ("" if d.get(k) is None else
                    (json.dumps(d.get(k), ensure_ascii=False)
                     if isinstance(d.get(k), (list, dict)) else str(d.get(k))))
@@ -309,20 +345,30 @@ _WRITERS = {
 }
 
 
-def make_writer(fmt: str, out_dir: Path, basename: str,
-                shard_bytes: int) -> ShardWriter:
+def make_writer(fmt: str, out_dir: Path, basename: str, shard_bytes: int,
+                task_format: str = "auto",
+                inline_provenance: bool = False) -> ShardWriter:
     fmt = fmt.lower()
     if fmt not in _WRITERS:
         raise ValueError(f"unsupported export format {fmt!r}; "
                          f"choose from {sorted(_WRITERS)}")
-    return _WRITERS[fmt](out_dir, basename, shard_bytes)
+    cls = _WRITERS[fmt]
+    if cls is ParquetWriter:
+        return cls(out_dir, basename, shard_bytes,
+                   task_format=task_format,
+                   inline_provenance=inline_provenance)
+    return cls(out_dir, basename, shard_bytes,
+               task_format=task_format, inline_provenance=inline_provenance)
 
 
 def export_records(records: Iterator[Record], out_dir: Path,
                    formats: list[str], shard_bytes: int,
-                   basename: str = "data") -> dict[str, Any]:
+                   basename: str = "data", task_format: str = "auto",
+                   inline_provenance: bool = False) -> dict[str, Any]:
     """Write a stream of records into all requested formats."""
-    writers = [make_writer(f, out_dir, basename, shard_bytes)
+    writers = [make_writer(f, out_dir, basename, shard_bytes,
+                           task_format=task_format,
+                           inline_provenance=inline_provenance)
                for f in formats]
     count = 0
     try:

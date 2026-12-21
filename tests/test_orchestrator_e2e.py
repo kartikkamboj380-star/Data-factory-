@@ -65,16 +65,38 @@ def test_full_pipeline_local(local_site, tmp_path):
     assert (export_dir / "hf" / "README.md").exists()
     assert (export_dir / "hf" / "dataset_info.json").exists()
 
-    # every exported record has provenance + a real verdict (PENDING never)
+    # Clean task view (spec §4): task-schema fields only — no crawler
+    # annotations (source_url/verdict/collected_at) in model-facing rows.
     lines = (export_dir / "data-00000.jsonl").read_text().splitlines()
     assert lines
+    data_ids = set()
     for line in lines:
         rec = json.loads(line)
-        assert rec["source_url"].startswith("http")
-        assert rec["verdict"] in ("VERIFIED", "LIKELY", "UNCERTAIN",
-                                  "REJECTED", "INVALID")
-        assert rec["verdict"] != "PENDING"
         assert rec["id"]
+        data_ids.add(rec["id"])
+        assert "source_url" not in rec
+        assert "collected_at" not in rec
+        assert "verdict" not in rec
+        assert any(k in rec for k in ("content", "answer", "code", "output"))
+
+    # Provenance sidecar (spec §4): full audit view joined on id
+    prov_files = sorted(export_dir.glob("provenance-*.jsonl"))
+    assert prov_files, "separate provenance sidecar must exist"
+    prov_by_id = {}
+    for pf in prov_files:
+        for line in pf.read_text().splitlines():
+            if line.strip():
+                p = json.loads(line)
+                prov_by_id[p["id"]] = p
+    assert data_ids <= set(prov_by_id)
+    for rid in list(data_ids)[:5]:
+        p = prov_by_id[rid]
+        assert p["source_url"].startswith("http")
+        assert p["verdict"] in ("VERIFIED", "LIKELY", "UNCERTAIN",
+                                "REJECTED", "INVALID")
+        assert p["verdict"] != "PENDING"
+        assert p["content_hash"]
+        assert p["license"] is not None
 
     # verification summary present (spec §5 label classes sum to total)
     ver = manifest["quality"]["verification"]

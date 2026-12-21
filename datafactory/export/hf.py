@@ -18,6 +18,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from ..formats import TASK_COLUMNS
+
 log = logging.getLogger("datafactory.hf")
 
 _CARD_FEATURES = """\
@@ -120,10 +122,14 @@ def write_hf_layout(out_dir: Path, manifest: dict[str, Any],
 
 ## Collection
 
-Every record carries provenance fields: `source_url`, `source_provider`,
-`license`, `collected_at` and a `verdict` (`VERIFIED` / `UNCERTAIN`).
-Original collected data is labeled `origin: collected`; synthetic
-augmentations (if any are enabled) are labeled `origin: synthetic`.
+Training rows are **clean task-schema records** (`instruction`/`qa`/
+`code`/`docs` fields) with no crawler annotations mixed in. Full
+provenance — `source_url`, `source_provider`, `license`, `collected_at`,
+content hash, `verdict` (`VERIFIED` / `LIKELY` / `UNCERTAIN`) — lives in
+the separate `provenance-*.jsonl` sidecar joined on `id`, plus
+`manifest.json` for audits and license compliance. Original collected
+data is labeled `origin: collected`; synthetic augmentations (if any are
+enabled) are labeled `origin: synthetic`.
 
 ## Loading
 
@@ -144,10 +150,7 @@ Full machine-readable metadata: `manifest.json` in the export root.
         "license": primary_license,
         "features": [
             {"name": name_, "dtype": "string"}
-            for name_ in ("id", "text", "title", "content_type", "language",
-                          "topic", "source_url", "source_provider",
-                          "source_id", "license", "collected_at", "verdict",
-                          "origin")
+            for name_ in TASK_COLUMNS
         ],
         "splits": {
             "train": {

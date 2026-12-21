@@ -100,6 +100,8 @@ class ExportConfig:
     hf_compatible: bool = True
     checksums: bool = True
     overwrite: bool = False    # never clobber a completed run unless asked
+    task_format: str = "auto"  # auto | instruction | qa | code | docs (§6)
+    provenance: str = "separate"   # separate | inline | none (spec §4)
 
 
 @dataclass

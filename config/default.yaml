@@ -61,6 +61,8 @@ export:
   hf_compatible: true
   checksums: true
   overwrite: false     # refuse to replace a completed export unless true
+  task_format: auto    # auto | instruction | qa | code | docs
+  provenance: separate  # separate sidecar | inline (legacy merged) | none
 llm:
   enabled: false
   provider: openai_compat

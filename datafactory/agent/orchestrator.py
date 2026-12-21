@@ -37,8 +37,9 @@ from ..discovery import (DiscoveryContext, RawItem, get_provider,
 from ..export.hf import write_hf_layout
 from ..export.manifest import build_manifest, write_manifest
 from ..export.policy import AcceptancePolicy
-from ..export.writers import make_writer
+from ..export.writers import ProvenanceWriter, make_writer
 from ..extract import extract_records_from_raw
+from ..formats import convert_task_record, validate_task_record
 from ..quality import Verifier
 from ..records import Record, Stage
 from ..storage import (DedupIndex, JobState, Phase, ProgressTracker,
@@ -652,8 +653,23 @@ class Orchestrator:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         formats = list(self.plan.export_formats)
-        writers = [make_writer(f, out_dir, "data", cfg.shard_bytes)
+        # Clean training view vs provenance sidecar (spec §4):
+        #   separate -> task-schema files + provenance-*.jsonl audit file
+        #   inline   -> legacy merged rows (old consumers)
+        #   none     -> task files only
+        prov_mode = (cfg.export.provenance or "separate").lower().strip()
+        if prov_mode not in ("separate", "inline", "none"):
+            raise ValueError(
+                f"export.provenance must be separate|inline|none, "
+                f"got {prov_mode!r}")
+        inline_prov = prov_mode == "inline"
+        writers = [make_writer(f, out_dir, "data", cfg.shard_bytes,
+                               task_format=cfg.export.task_format,
+                               inline_provenance=inline_prov)
                    for f in formats]
+        prov_writer = (ProvenanceWriter(out_dir, "provenance",
+                                        cfg.shard_bytes)
+                       if prov_mode == "separate" else None)
 
         include_unverified = cfg.export.include_unverified
         include_uncertain = cfg.export.include_uncertain
@@ -684,8 +700,19 @@ class Orchestrator:
                 if not ok:
                     skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
                     continue
+                # schema validation before export (spec §6): honest
+                # conversion, no fabricated structure
+                task, fmt_used = convert_task_record(
+                    rec, cfg.export.task_format)
+                errors = validate_task_record(task, fmt_used)
+                if errors:
+                    skip_reasons["schema_invalid"] = (
+                        skip_reasons.get("schema_invalid", 0) + 1)
+                    continue
                 for w in writers:
                     w.write(rec)
+                if prov_writer is not None:
+                    prov_writer.write(rec)
                 n_exported += 1
                 label_counts[rec.verdict] = label_counts.get(rec.verdict, 0) + 1
                 pkey = rec.source_provider or "unknown"
@@ -697,6 +724,16 @@ class Orchestrator:
         export_files: dict[str, list] = {}
         for fmt, w in zip(formats, writers):
             export_files[fmt] = await asyncio.to_thread(w.close)
+        provenance_info: dict[str, Any] | None = None
+        if prov_writer is not None:
+            prov_files = await asyncio.to_thread(prov_writer.close)
+            if prov_files:
+                provenance_info = {
+                    "files": [f["path"] for f in prov_files],
+                    "records": sum(f["records"] for f in prov_files),
+                    "bytes": sum(f.get("bytes", 0) for f in prov_files),
+                    "mode": "separate",
+                }
 
         # Rejected-records diagnostic file with reasons (spec §9).
         # Kept OUT of export_files so it never counts as training data.
@@ -781,6 +818,7 @@ class Orchestrator:
                 "label_counts": label_counts,
                 "skip_reasons": skip_reasons,
                 "rejected_file": rejected_info,
+                "provenance_file": provenance_info,
             },
         )
         write_manifest(manifest, out_dir)
@@ -808,6 +846,7 @@ class Orchestrator:
             "label_counts": label_counts,
             "skip_reasons": skip_reasons,
             "rejected_file": rejected_info,
+            "provenance_file": provenance_info,
         }
         log.info("export complete: %d records, %s (target %s, reached=%s)",
                  n_exported, report["exported_human"],

@@ -46,7 +46,9 @@ def test_writer_roundtrip(tmp_path, fmt):
         with open(files[0]["path"]) as fh:
             rows = list(csv.DictReader(fh))
         assert len(rows) == files[0]["records"]
-        assert "verdict" in rows[0]
+        # clean task view (spec §4/§6): content fields, no provenance
+        assert "content" in rows[0]
+        assert "source_url" not in rows[0]
 
 
 @pytest.mark.skipif(not HAS_PARQUET, reason="pyarrow not installed")
