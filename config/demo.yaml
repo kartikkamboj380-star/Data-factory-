@@ -1,0 +1,35 @@
+# DATA FACTORY end-to-end demonstration configuration
+# Real, public, permitted sources reachable from this environment:
+#   - PyPI JSON API (package documentation)
+#   - GitHub REST API (repository READMEs, license-aware)
+#   - npm registry (READMEs) — topic relevance enforced during cleaning
+workdir: workdir-demo
+target_size: "100 MB"
+providers: [pypi, github, npm]
+provider_options:
+  pypi:
+    max_results: 13000
+    concurrency: 8
+  github:
+    max_results: 800
+    concurrency: 5
+    sort: stars
+  npm:
+    max_results: 2500
+    concurrency: 8
+network:
+  per_host_rps: 6.0
+  per_host_burst: 10
+  timeout_seconds: 30.0
+crawl:
+  concurrency: 8
+collect:
+  batch_size: 64
+  queue_size: 400
+export:
+  formats: [jsonl, parquet]
+  shard_size: 256 MB
+monitor:
+  progress_interval_seconds: 10
+quality:
+  min_relevance: 0.04

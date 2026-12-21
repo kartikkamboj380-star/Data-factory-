@@ -1,0 +1,248 @@
+"""Async HTTP fetcher: retries, backoff, rate limits, robots.txt, size caps.
+
+This is the single network gateway of the system.  It never bypasses
+authentication, paywalls or anti-bot protections: it sends an honest
+User-Agent, honours robots.txt (configurable), respects per-host rate
+limits and stops reading responses that exceed the configured size cap.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import random
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from ..config import NetworkConfig
+from .ratelimit import HostRateLimiter
+from .robots import RobotsCache
+
+log = logging.getLogger("datafactory.fetcher")
+
+RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
+
+
+@dataclass
+class FetchResult:
+    url: str
+    ok: bool
+    status: int = 0
+    body: bytes = b""
+    headers: dict[str, str] = field(default_factory=dict)
+    elapsed: float = 0.0
+    error: str = ""
+    attempts: int = 0
+    truncated: bool = False
+    final_url: str = ""
+    content_type: str = ""
+
+    @property
+    def text(self) -> str:
+        return decode_body(self.body, self.content_type)
+
+    def meta(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "final_url": self.final_url or self.url,
+            "status": self.status,
+            "content_type": self.content_type,
+            "bytes": len(self.body),
+            "elapsed": round(self.elapsed, 3),
+            "attempts": self.attempts,
+            "truncated": self.truncated,
+        }
+
+
+def resolve_verify(cfg: NetworkConfig) -> bool | str:
+    """Pick a working TLS trust store.
+
+    Some environments (sandboxes, corporate proxies) ship a custom CA that
+    certifi's bundle does not know about; in that case the system bundle is
+    used.  Order: explicit config off -> env overrides -> system bundle ->
+    library default.
+    """
+    if not cfg.verify_ssl:
+        return False
+    candidates = [
+        os.environ.get("SSL_CERT_FILE", ""),
+        os.environ.get("REQUESTS_CA_BUNDLE", ""),
+        os.environ.get("CURL_CA_BUNDLE", ""),
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    return True
+
+
+def decode_body(body: bytes, content_type: str = "") -> str:
+    """Decode bytes to text honoring charset in content-type, with fallbacks."""
+    charset = ""
+    if "charset=" in (content_type or "").lower():
+        charset = content_type.lower().split("charset=")[-1].split(";")[0].strip()
+    candidates = [charset, "utf-8", "utf-8-sig", "latin-1"]
+    for enc in [c for c in candidates if c]:
+        try:
+            return body.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return body.decode("utf-8", errors="replace")
+
+
+class AsyncFetcher:
+    """Polite, resilient async fetcher shared by all providers/crawlers."""
+
+    def __init__(self, cfg: NetworkConfig, client: httpx.AsyncClient | None = None,
+                 rate_limiter: HostRateLimiter | None = None,
+                 tuner: Any = None):
+        self.cfg = cfg
+        self.tuner = tuner               # optional AdaptiveTuner (spec §8)
+        self._owns_client = client is None
+        limits = httpx.Limits(max_connections=32, max_keepalive_connections=16,
+                              keepalive_expiry=30.0)
+        self.client = client or httpx.AsyncClient(
+            follow_redirects=True,
+            verify=resolve_verify(cfg),
+            http2=cfg.http2,
+            timeout=httpx.Timeout(cfg.timeout_seconds,
+                                 connect=cfg.connect_timeout_seconds),
+            limits=limits,
+            headers={
+                "User-Agent": cfg.user_agent,
+                "Accept": "text/html,application/xhtml+xml,application/json,"
+                          "text/plain,*/*;q=0.8",
+                "Accept-Language": "en,*;q=0.5",
+                "Accept-Encoding": "gzip, deflate",
+            },
+        )
+        self.limiter = rate_limiter or HostRateLimiter(
+            cfg.per_host_rps, cfg.per_host_burst)
+        self.robots = RobotsCache(self.client, cfg.user_agent,
+                                  enabled=cfg.respect_robots)
+        self._host_next: dict[str, float] = {}
+        self.stats = {"requests": 0, "failures": 0, "retries": 0,
+                      "robots_blocked": 0, "bytes": 0, "rate_limited": 0}
+
+    # ------------------------------------------------------------- helpers
+    async def close(self) -> None:
+        if self._owns_client:
+            await self.client.aclose()
+
+    async def __aenter__(self) -> "AsyncFetcher":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.close()
+
+    def _backoff_delay(self, attempt: int) -> float:
+        base = min(self.cfg.backoff_max,
+                   self.cfg.backoff_base * (2 ** attempt))
+        return base + random.uniform(0, base * 0.25)
+
+    # -------------------------------------------------------------- fetch
+    async def fetch(self, url: str, *, method: str = "GET",
+                    headers: dict[str, str] | None = None,
+                    check_robots: bool = True,
+                    max_bytes: int | None = None) -> FetchResult:
+        """Fetch a URL with retries/backoff. Returns a FetchResult (never raises
+        for ordinary network/HTTP errors)."""
+        max_bytes = max_bytes or self.cfg.max_response_bytes
+        if check_robots and not await self.robots.can_fetch(url):
+            self.stats["robots_blocked"] += 1
+            return FetchResult(url=url, ok=False, status=0,
+                               error="blocked_by_robots_txt")
+        delay = await self.robots.crawl_delay(url)
+        if delay:
+            await asyncio.sleep(delay)
+        await self.limiter.acquire(url)
+
+        started = time.monotonic()
+        last_error = ""
+        for attempt in range(self.cfg.max_retries + 1):
+            if attempt:
+                self.stats["retries"] += 1
+                await asyncio.sleep(self._backoff_delay(attempt - 1))
+            try:
+                result = await self._fetch_once(url, method, headers, max_bytes)
+                result.attempts = attempt + 1
+                result.elapsed = time.monotonic() - started
+                if result.ok or result.status not in RETRYABLE_STATUS:
+                    self.stats["requests"] += 1
+                    if not result.ok:
+                        self.stats["failures"] += 1
+                    if result.status == 429:
+                        self.stats["rate_limited"] = (
+                            self.stats.get("rate_limited", 0) + 1)
+                    self._observe(result)
+                    return result
+                last_error = f"http_{result.status}"
+            except asyncio.CancelledError:
+                raise
+            except (httpx.HTTPError, OSError, asyncio.TimeoutError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                log.debug("fetch error %s (attempt %d): %s", url, attempt, exc)
+        self.stats["requests"] += 1
+        self.stats["failures"] += 1
+        exhausted = FetchResult(url=url, ok=False, error=last_error or "unknown",
+                                elapsed=time.monotonic() - started,
+                                attempts=self.cfg.max_retries + 1)
+        self._observe(exhausted)
+        return exhausted
+
+    def _observe(self, result: FetchResult) -> None:
+        """Feed one completed fetch to the adaptive tuner (spec §8)."""
+        if self.tuner is None:
+            return
+        err = (result.error or "").lower()
+        self.tuner.observe(
+            ok=result.ok,
+            latency=result.elapsed,
+            rate_limited=result.status == 429 or "429" in err,
+            timeout="timeout" in err,
+            server_error=result.status >= 500,
+        )
+
+    async def _fetch_once(self, url: str, method: str,
+                          headers: dict[str, str] | None,
+                          max_bytes: int) -> FetchResult:
+        async with self.client.stream(method, url, headers=headers) as resp:
+            status = resp.status_code
+            ctype = resp.headers.get("content-type", "")
+            # Stream the body with a hard byte cap (protects RAM + disk).
+            chunks: list[bytes] = []
+            total = 0
+            truncated = False
+            async for chunk in resp.aiter_bytes(chunk_size=65536):
+                total += len(chunk)
+                if total > max_bytes:
+                    keep = len(chunk) - (total - max_bytes)
+                    if keep > 0:
+                        chunks.append(chunk[:keep])
+                    truncated = True
+                    break
+                chunks.append(chunk)
+            body = b"".join(chunks)
+            return FetchResult(
+                url=url, ok=200 <= status < 400, status=status, body=body,
+                headers={k.lower(): v for k, v in resp.headers.items()},
+                truncated=truncated, final_url=str(resp.url),
+                content_type=ctype,
+            )
+
+    async def get_text(self, url: str, **kw: Any) -> str:
+        res = await self.fetch(url, **kw)
+        if not res.ok:
+            raise RuntimeError(f"fetch failed for {url}: {res.error or res.status}")
+        return decode_body(res.body, res.content_type)
+
+    async def get_json(self, url: str, **kw: Any) -> Any:
+        import json
+        text = await self.get_text(url, **kw)
+        return json.loads(text)

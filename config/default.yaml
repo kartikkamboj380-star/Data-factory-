@@ -1,0 +1,86 @@
+workdir: workdir
+dataset_name: dataset
+topic: ''
+dataset_type: general
+target_size: 100 MB
+seed: 42
+log_level: INFO
+network:
+  user_agent: DataFactoryBot/0.1 (+https://github.com/datafactory; dataset research)
+  timeout_seconds: 30.0
+  connect_timeout_seconds: 10.0
+  max_retries: 3
+  backoff_base: 0.5
+  backoff_max: 30.0
+  per_host_rps: 2.0
+  per_host_burst: 4
+  max_response_bytes: 20971520
+  respect_robots: true
+  verify_ssl: true
+  http2: false
+  proxy_url: ''
+crawl:
+  max_depth: 2
+  max_pages_per_host: 50
+  max_pages_total: 5000
+  allowed_domains: []
+  blocked_domains: []
+  url_include_patterns: []
+  url_exclude_patterns: []
+  concurrency: 8
+  same_domain_only: true
+  fetch_sitemaps: true
+  sitemap_max_urls: 2000
+collect:
+  max_raw_bytes: 20 GB
+  max_records: 2000000
+  batch_size: 200
+  queue_size: 500
+  provider_timeout_seconds: 900.0
+quality:
+  min_text_chars: 200
+  max_text_chars: 200000
+  min_word_count: 40
+  max_boilerplate_ratio: 0.55
+  near_dup_threshold: 0.85
+  minhash_num_perm: 64
+  minhash_bands: 16
+  corroboration_min_sources: 2
+  enable_contradiction_check: true
+  languages_allowed: []
+  min_relevance: 0.03
+  min_quality_score: 0.0      # composite `overall` floor (0 = disabled)
+  accepted_labels: []         # [] = legacy export.include_* policy; PENDING never accepted
+  validate_code_syntax: true  # ast.parse Python code records (never executes)
+export:
+  formats:
+  - jsonl
+  shard_size: 256 MB
+  include_unverified: false
+  include_uncertain: true
+  hf_compatible: true
+  checksums: true
+  overwrite: false     # refuse to replace a completed export unless true
+llm:
+  enabled: false
+  provider: openai_compat
+  base_url: ''
+  api_key_env: DATAFACTORY_API_KEY
+  model: ''
+  temperature: 0.2
+  max_tokens: 2048
+  use_tool_calling: true
+monitor:
+  progress_interval_seconds: 5.0
+  sample_interval_seconds: 2.0
+  write_jsonl_log: true
+accel:
+  mode: auto          # auto | cpu | gpu | mixed (gpu/mixed fall back to cpu)
+  gpu_batch_size: 32
+  vram_margin_gb: 1.0
+resources:
+  workers: auto       # auto | explicit count (clamped to detected hardware)
+  memory_budget_gb: auto   # auto (~75% of available RAM) | GB ceiling
+  memory_pressure_margin: 0.9
+providers: []
+provider_options: {}
