@@ -1,20 +1,25 @@
 """Data quality & verification engine.
 
-Classification (per the DATA FACTORY contract):
+Classification (per the DATA FACTORY v0.4 contract — honest semantics):
 
-  VERIFIED   — supported by evidence: either corroborated by >= N independent
-               source hosts, or a primary-source structured record with
-               complete provenance served successfully over HTTPS.
-  INVALID    — demonstrably broken: failed extraction, empty payload, dead
-               source status, or corrupted structure.  (Records that reach
-               the verifier already passed cleaning; cleaning rejections are
-               counted separately.)
-  UNCERTAIN  — insufficient evidence or conflicting sources.  Never silently
+  VERIFIED   — independent, reproducible evidence supports the record:
+               corroborated by >= N *genuinely independent* hosts (different
+               registrable domains — mirrors of the same upstream site do
+               NOT count), or the record's code actually ran in the sandbox
+               with tests passing.  Complete provenance, HTTPS, package
+               metadata or a passing syntax check are NOT verification.
+  LIKELY     — credible source + complete provenance (or plausible evidence)
+               but no independent correctness verification completed.
+  UNCERTAIN  — insufficient or conflicting evidence.  Never silently
                modified, never dropped by default — exported with the flag.
+  INVALID    — demonstrably broken: failed extraction, empty payload, dead
+               source status, corrupted structure, or safety-flagged
+               content in strict mode.
 
-Cross-checking works at *fact-sentence* level: identical factual sentences
-appearing on independent hosts corroborate each other.  The engine never
-invents or rewrites facts; it only classifies and records reasons.
+Every verdict carries machine-readable reason codes; evidence, provenance,
+license, syntax and corroboration are separate fields and separate reason
+codes.  If evidence is unavailable the verdict is downgraded — never
+invented.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from ..clean.quality_checks import sentence_facts
 from ..config import QualityConfig
 from ..records import Record
 from . import code_verify
+from .content_analysis import registrable_domain
 
 log = logging.getLogger("datafactory.verify")
 
@@ -126,12 +132,14 @@ class Verifier:
     def verify_one(self, rec: Record) -> Record:
         """Assign a verdict + reasons to a single record (never mutates text).
 
-        Verdicts: VERIFIED (all checks + evidence), LIKELY (strong but
-        incomplete — e.g. a syntactically valid code record with an
-        unverifiable language, or a primary source without a license),
-        UNCERTAIN (insufficient/conflicting evidence -> quarantine),
-        INVALID (demonstrably broken), NOT_RUN handled as a LIKELY cap when a
-        mandatory validator could not run.
+        Verdicts: VERIFIED (independent corroboration across registrable
+        domains, or code that actually passed in the sandbox), LIKELY
+        (credible + complete provenance but no independent verification —
+        including every primary-source record), UNCERTAIN (insufficient/
+        conflicting evidence -> quarantine), INVALID (demonstrably broken),
+        NOT_RUN handled as a LIKELY cap when a mandatory validator could not
+        run.  Safety-flagged records are capped at LIKELY even when other
+        evidence would verify them.
         """
         reasons: list[str] = []
 
@@ -168,12 +176,23 @@ class Verifier:
                     reasons.append("validator_not_run:" +
                                    syntax["details"][:120])
 
-        # ---- corroboration (independent sources)
+        # ---- corroboration (genuinely independent registrable domains)
         others = self.corroborated_hosts(rec)
-        corroborated = len(others) >= max(
+        own_domain = registrable_domain(
+            rec.source_host or _host_of(rec.source_url))
+        independent = {h for h in others
+                       if registrable_domain(h)
+                       and registrable_domain(h) != own_domain}
+        corroborated = len(independent) >= max(
             0, self.cfg.corroboration_min_sources - 1)
 
-        # ---- provenance completeness
+        # ---- executed-in-sandbox evidence (only when policy allows it)
+        executed_pass = any(
+            e.get("validator") == "sandbox_execution"
+            and e.get("status") == "PASS"
+            for e in rec.verification_evidence)
+
+        # ---- provenance completeness (NOT a verification result)
         has_provenance = bool(
             rec.source_url and rec.source_provider and rec.collected_at)
         primary_source = (
@@ -183,25 +202,33 @@ class Verifier:
             and bool(rec.source_id)
         )
         contradiction = bool(rec.checks.get("contradiction"))
+        safety_flagged = bool(rec.checks.get("safety_flags"))
 
         if contradiction:
             reasons.append("internal_numeric_conflict")
+        if safety_flagged:
+            reasons.append("safety_flagged")
         if corroborated:
             reasons.append(
-                "corroborated_by:" + ",".join(sorted(others)[:5]))
+                "corroborated_by:" + ",".join(sorted(independent)[:5]))
 
         def _finish(verdict: str, all_reasons: list[str]) -> Record:
             if cap and verdict == "VERIFIED":
-                return self._verdict(rec, cap, all_reasons)
+                verdict = cap
+            if safety_flagged and verdict == "VERIFIED":
+                # unsafe examples are never presented as verified-safe
+                verdict = "LIKELY"
             return self._verdict(rec, verdict, all_reasons)
 
         if contradiction and not corroborated:
             return _finish("UNCERTAIN", reasons + ["conflicting_evidence"])
         if corroborated:
             return _finish("VERIFIED", reasons)
+        if executed_pass:
+            return _finish("VERIFIED", reasons + ["executed_tests_pass"])
         if primary_source and rec.license:
-            # primary source document with license + complete provenance
-            return _finish("VERIFIED",
+            # complete provenance + known license = credible but NOT verified
+            return _finish("LIKELY",
                            reasons + ["primary_source_complete_provenance"])
         if primary_source:
             return _finish("LIKELY", reasons + ["primary_source_no_license"])

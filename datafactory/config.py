@@ -91,6 +91,9 @@ class QualityConfig:
     min_relevance: float = 0.03         # topic-overlap floor for keeping
     code_verification: bool = True      # static code checks (syntax/AST)
     execute_code_tests: bool = False    # sandboxed execution (opt-in)
+    # flag dangerous commands/code (chmod 777, shell=True, rm -rf /...);
+    # flagged records cap at LIKELY and are quarantined in strict mode
+    safety_flags: bool = True
 
 
 @dataclass
@@ -102,6 +105,9 @@ class ExportConfig:
     hf_compatible: bool = True
     checksums: bool = True
     adapter_format: str = ""             # "" | chat | instruction_io
+    # hard cap: target_size limits FINAL exported bytes (default).  True
+    # restores the old unbounded export (documented escape hatch).
+    allow_overshoot: bool = False
 
 
 @dataclass

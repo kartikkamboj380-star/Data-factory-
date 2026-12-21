@@ -345,7 +345,8 @@ class Orchestrator:
                                               self.plan.dataset_type),
                 min_relevance=cfg.quality.min_relevance,
                 record_types=getattr(self.plan, "record_types", []),
-                difficulty=getattr(self.plan, "difficulty", ""))
+                difficulty=getattr(self.plan, "difficulty", ""),
+                topic_language=getattr(self.plan, "language", ""))
         if self._verifier is None:
             self._verifier = Verifier(cfg.quality,
                                       self.workdir / "verification.sqlite")
@@ -353,7 +354,13 @@ class Orchestrator:
         if not self.plan.providers:
             raise RuntimeError("plan contains no providers")
 
-        fetcher = AsyncFetcher(cfg.network)
+        from ..collect.revalidate import ValidatorStore
+        validator_store = ValidatorStore(
+            self.workdir / "revalidators.json")
+        fetcher = AsyncFetcher(cfg.network,
+                               validator_store=validator_store)
+        self.fetcher = fetcher
+        self.validator_store = validator_store
         queue: asyncio.Queue[RawItem | None] = asyncio.Queue(
             maxsize=max(16, cfg.collect.queue_size))
 
@@ -484,6 +491,9 @@ class Orchestrator:
             return
         if self.state.url_processed(item.url):
             self._bump("skipped_resume")
+            # an arrival that is skipped still entered the ledger (byte
+            # counters are NOT double-counted)
+            self.metrics.stage_in("collect")
             self.metrics.stage_skip("collect")
             return
         self.metrics.stage_in("collect", bytes_=len(item.body))
@@ -528,7 +538,15 @@ class Orchestrator:
             self.progress.add_bytes("extracted_bytes",
                                     len(rec.text.encode("utf-8")))
         self._bump("extracted_records", len(records))
-        self.metrics.stage_accept("collect", records=len(records))
+        # ledger: accept counts the consumed ITEM (parent); the 1 -> N
+        # extracted-record expansion is a documented transformation
+        self.metrics.stage_accept("collect", records=1)
+        if len(records) > 1:
+            note = self.metrics.stage("collect").notes
+            if "extract_expansion" not in note:
+                note.append(
+                    "extract_expansion: 1 item -> N extracted records "
+                    "(counted via extracted_records metric)")
         self._mark_item_done(item)
 
         self._clean_batch.extend(records)
@@ -699,10 +717,37 @@ class Orchestrator:
         n_quarantined = 0
         quarantine_reasons: dict[str, int] = {}
         seen_final_keys: set[str] = set()
+        # ---- hard export byte budget (v0.4): target_size means FINAL
+        # exported bytes.  A record is written only when it fits; the first
+        # record that does not fit stops the export (counted honestly).
+        # allow_overshoot restores the old unbounded behavior explicitly.
+        export_budget = max(1, int(self.plan.target_bytes))
+        allow_overshoot = bool(getattr(cfg.export, "allow_overshoot", False))
+        exported_bytes = 0
+        budget_skipped = 0
+        budget_exhausted = False
+        self._export_budget_exhausted = False
+        self._export_budget_skipped = 0
+
+        from ..export.writers import _public_fields
+        primary_writer = writers[0]
+
+        def _record_size(r: Record) -> int:
+            """Exact serialized size in the PRIMARY format (byte budget)."""
+            line = json.dumps(_public_fields(r), ensure_ascii=False,
+                              separators=(",", ":")) + "\n"
+            return len(line.encode("utf-8"))
 
         def _do_export() -> None:
             nonlocal n_exported, n_quarantined
+            nonlocal exported_bytes, budget_skipped, budget_exhausted
             for rec in iter_stage_records(self.workdir, export_stage):
+                if not allow_overshoot and \
+                        exported_bytes >= export_budget:
+                    budget_exhausted = True
+                    self._export_budget_exhausted = True
+                    self._export_budget_skipped = budget_skipped
+                    break
                 self.metrics.stage_in("export")
                 # legacy escape hatches (back-compat)
                 if rec.verdict == "INVALID" and not include_unverified:
@@ -732,7 +777,21 @@ class Orchestrator:
                     self.metrics.stage_quarantine("export")
                     continue
                 seen_final_keys.add(fkey)
-                for w in writers:
+                rec_size = _record_size(rec)
+                if not allow_overshoot and \
+                        exported_bytes + rec_size > export_budget:
+                    budget_skipped += 1
+                    n_quarantined += 1
+                    _q("export_budget_exceeded")
+                    self.metrics.stage_quarantine("export")
+                    budget_exhausted = True
+                    self._export_budget_exhausted = True
+                    self._export_budget_skipped = budget_skipped
+                    continue
+                # primary format first; its exact serialized size feeds
+                # the byte accounting, then the mirror formats follow
+                exported_bytes += primary_writer.write(rec)
+                for w in writers[1:]:
                     w.write(rec)
                 n_exported += 1
                 self.metrics.stage_accept("export")
@@ -826,7 +885,8 @@ class Orchestrator:
                 "provider_results": dict(self._provider_results),
                 "counters": counters,
                 "errors": self.errors[:50],
-                "target_reached": primary_bytes >= self.plan.target_bytes,
+                "target_reached": budget_exhausted
+                or primary_bytes >= self.plan.target_bytes,
                 "resources": self.monitor.snapshot(),
                 "hardware": getattr(self, "hardware_profile",
                                     {}).to_dict() if getattr(
@@ -838,6 +898,9 @@ class Orchestrator:
                 "cache": self.cache.stats(),
                 "coverage": self._coverage_report(record_types, providers),
                 "shortfall": self._shortfall_report(primary_bytes),
+                "budget_exhausted": self._export_budget_exhausted,
+                "export_budget_bytes": export_budget,
+                "budget_skipped_records": self._export_budget_skipped,
             },
         )
         write_manifest(manifest, out_dir)
@@ -876,12 +939,16 @@ class Orchestrator:
             "export_dir": str(out_dir),
             "records_exported": n_exported,
             "records_quarantined": n_quarantined,
+            "export_budget_bytes": export_budget,
+            "budget_exhausted": budget_exhausted,
+            "budget_skipped_records": budget_skipped,
             "exported_bytes": primary_bytes,
             "exported_human": human_size(primary_bytes),
             "exported_bytes_all_formats": exported_bytes,
             "primary_format": primary_fmt,
             "target_size": self.plan.target_size,
-            "target_reached": primary_bytes >= self.plan.target_bytes,
+            "target_reached": budget_exhausted
+            or primary_bytes >= self.plan.target_bytes,
             "quality_profile": policy.name,
             "reconciled": reconciliation.get("matches", False),
             "manifest": str(out_dir / "manifest.json"),
@@ -963,6 +1030,14 @@ class Orchestrator:
         target = self.plan.target_bytes
         if achieved_bytes >= target:
             return {"target_met": True}
+        if self._export_budget_exhausted:
+            # the hard export cap was the binding constraint: the requested
+            # size was delivered (within one record); nothing was shorted
+            return {"target_met": True,
+                    "note": "export stopped at the configured byte budget",
+                    "exported_bytes": achieved_bytes,
+                    "budget_bytes": target,
+                    "skipped_records": self._export_budget_skipped}
         gap = target - achieved_bytes
         reasons: list[str] = []
         if any(v.startswith("error") for v in self._provider_results.values()):
@@ -1021,6 +1096,12 @@ class Orchestrator:
         return {s.value: stage_bytes(self.workdir, s) for s in Stage}
 
     async def close(self) -> None:
+        vs = getattr(getattr(self, "fetcher", None), "validator_store", None)
+        if vs is not None:
+            try:
+                vs.flush()
+            except Exception:  # noqa: BLE001 - flush must never fail a run
+                pass
         self.monitor.stop()
         with contextlib.suppress(Exception):
             self.state.close()

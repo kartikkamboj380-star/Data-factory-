@@ -27,6 +27,9 @@ from typing import Any
 
 from ..records import Record
 
+# NOTE: content_analysis is imported lazily inside functions below to
+# avoid a circular import (quality -> clean -> extract).
+
 log = logging.getLogger("datafactory.structure")
 
 FENCE_RE = re.compile(
@@ -41,33 +44,25 @@ MIN_CODE_CHARS = 60
 MIN_PROSE_CHARS = 120
 MAX_INSTRUCTION_CHARS = 600
 
-_BEGINNER_HINTS = (
-    "hello world", "print(", "variable", "comment", "string", "integer",
-    "list", "for loop", "if statement", "function", "def ", "input(",
-    "getting started", "introduction", "install", "setup", "basics",
-    "sum(", "len(", "range(", "append")
-_INTERMEDIATE_HINTS = (
-    "class ", "dictionary", "recursion", "recursive", "comprehension",
-    "lambda", "generator", "iterator", "module", "import ", "exception",
-    "try:", "regex", "sort", "search", "stack", "queue", "linked list",
-    "tree", "hash map", "json", "api", "http", "test", "debug", "inherit",
-    "interface", "async", "await", "thread", "struct", "template")
-_ADVANCED_HINTS = (
-    "metaclass", "descriptor", "decorator", "coroutine", "multiprocessing",
-    "memory management", "pointer", "template metaprogramming", "lock-free",
-    "race condition", "garbage collector", "bytecode", "kernel", "compiler",
-    "asyncio", "cython", "gil", "unsafe", "ownership", "borrow checker",
-    "monad", "distributed", "sharding", "optimization", "profiling",
-    "design pattern", "solid principles", "concurrency", "transactions",
-    "index tuning", "query planner", "reflection", "caching strategy")
-
 
 def derive_topic_label(rec: Record, max_len: int = 80) -> str:
-    """A short, content-derived topic label — never the user prompt."""
+    """A short, content-derived topic label — never the user prompt.
+
+    Generic navigation headings ("Contents", "Usage", "Installation", ...)
+    are only used when nothing more specific exists; a fallback label is
+    derived from the first meaningful sentence instead, and the original
+    heading stays available in record metadata.
+    """
+    from ..quality.content_analysis import GENERIC_HEADINGS
     candidates: list[str] = []
     # headings inside the text are the most specific signal
     headings = [m.group(2).strip() for m in HEADING_RE.finditer(rec.text or "")]
-    candidates.extend(h for h in headings if 4 <= len(h) <= max_len)
+    specific = [h for h in headings if h.lower() not in GENERIC_HEADINGS]
+    candidates.extend(h for h in specific if 4 <= len(h) <= max_len)
+    generic = [h for h in headings if h.lower() in GENERIC_HEADINGS]
+    if specific:
+        for g in generic[:1]:
+            rec.extraction.setdefault("original_heading", g)
     if rec.title and rec.title.strip():
         candidates.append(rec.title.strip())
     if rec.subtopic:
@@ -86,21 +81,28 @@ def derive_topic_label(rec: Record, max_len: int = 80) -> str:
         if cand.lower() == (rec.text or "").strip().lower()[:max_len]:
             continue
         return cand
+    # last resort: derive from the first meaningful content sentence
+    for sent in re.split(r"(?<=[.!?])\s+|\n+", (rec.text or "")):
+        sent = sent.strip().lstrip("#*- ")
+        words = sent.split()
+        if len(words) >= 5 and sent.lower() not in GENERIC_HEADINGS:
+            label = " ".join(words[:10])
+            return label[:max_len - 3].rstrip() + ("..." if len(words) > 10
+                                                   else "")
     return "general"
 
 
-def estimate_difficulty(text: str, code: str = "") -> str:
-    """Conservative beginner/intermediate/advanced heuristic."""
-    hay = f"{text}\n{code}".lower()
-    adv = sum(1 for h in _ADVANCED_HINTS if h in hay)
-    inter = sum(1 for h in _INTERMEDIATE_HINTS if h in hay)
-    beg = sum(1 for h in _BEGINNER_HINTS if h in hay)
-    code_len = len(code or "")
-    if adv >= 2 or (adv >= 1 and code_len > 800):
-        return "advanced"
-    if inter >= 2 or (inter >= 1 and beg == 0) or code_len > 400:
-        return "intermediate"
-    return "beginner"
+def estimate_difficulty(text: str, code: str = "",
+                        record_type: str = "") -> str:
+    """Transparent difficulty level ("" = honest unknown).
+
+    Thin wrapper over :func:`classify_difficulty`; the full
+    (level, confidence, reasons) triple is stored on records by the
+    cleaning pipeline via ``record.checks['difficulty']``.
+    """
+    from ..quality.content_analysis import classify_difficulty
+    level, _conf, _reasons = classify_difficulty(text, code, record_type)
+    return level
 
 
 def _clean_instruction(text: str) -> str:
@@ -154,6 +156,8 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Rec
     Returns ``[rec]`` unchanged when no structure can be extracted.
     Never raises; provenance, license and quality metadata are inherited.
     """
+    from ..quality.content_analysis import (classify_difficulty,
+                                            trim_incomplete)
     text = rec.text or ""
     if rec.record_type not in ("document", "docs_chunk") or not text:
         return [rec]
@@ -171,13 +175,20 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Rec
         # ---------------------------------------------------------- code docs
         base_topic = derive_topic_label(rec)
         part = 0
+        heading_stack: list[str] = []
         for i, (prose, lang, code, start, end) in enumerate(fences):
             instruction = _clean_instruction(
                 prose.strip().split("\n\n")[-1] if prose.strip() else "")
             heading_m = None
             for hm in HEADING_RE.finditer(prose):
                 heading_m = hm
+                level = len(hm.group(1))
+                title_txt = hm.group(2).strip()
+                # maintain a real heading hierarchy (level = # count)
+                heading_stack = heading_stack[:max(0, level - 1)]
+                heading_stack.append(title_txt)
             section = heading_m.group(2).strip() if heading_m else ""
+            section_path = " > ".join(heading_stack[-4:])
             is_code = (bool(code) and len(code) >= MIN_CODE_CHARS
                        and code.count("\n") + 1 >= MIN_CODE_LINES)
             if is_code:
@@ -192,12 +203,31 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Rec
                     rtype = "coding_qa"
                 else:
                     rtype = "code"
+                # generic section headings ("Usage", "Installation") are
+                # poor semantic titles: fall back to the deepest
+                # non-generic ancestor in the heading path, then the
+                # content-derived base topic
+                child_topic = section or base_topic
+                if section and section.lower() in _generic_headings():
+                    non_generic = [h for h in heading_stack
+                                   if h.lower() not in _generic_headings()]
+                    child_topic = (" > ".join(non_generic[-2:])
+                                   if non_generic else base_topic)
+                    subtopic_txt = (section + " (" + non_generic[-1] + ")"
+                                    if non_generic else section)
+                else:
+                    subtopic_txt = section
                 child = _child(rec, rtype, fields, part,
-                               topic=section or base_topic,
-                               subtopic=section or "")
+                               topic=child_topic,
+                               subtopic=subtopic_txt or "",
+                               section_path=section_path)
+                level, conf, dreasons = classify_difficulty(
+                    instruction, fields["code"], rtype)
+                child.difficulty = level
+                child.checks["difficulty_evidence"] = {
+                    "level": level, "confidence": conf,
+                    "reasons": dreasons}
                 if rtype == "coding_qa":
-                    child.difficulty = estimate_difficulty(
-                        instruction, fields["code"])
                     # explanation: prose paragraph following the code block
                     following = (fences[i + 1][0].strip()
                                  if i + 1 < len(fences) else "")
@@ -208,16 +238,32 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Rec
                 children.append(child)
             elif prose and len(prose.strip()) >= min_prose:
                 part += 1
-                qa = _qa_from_prose(prose.strip())
+                body = prose.strip()
+                qa = _qa_from_prose(body)
                 if qa is not None:
                     children.append(_child(
                         rec, "qa", qa, part, topic=qa["question"][:80],
-                        subtopic=section or base_topic))
+                        subtopic=section or base_topic,
+                        section_path=section_path))
                 else:
-                    children.append(_child(
+                    # chunk completeness: trim mid-sentence edges; when the
+                    # remainder would be too small the cleaner quarantines
+                    trimmed, actions = trim_incomplete(body)
+                    if trimmed != body:
+                        body = trimmed
+                        _child_note = {"chunk_actions": actions}
+                    else:
+                        _child_note = {}
+                    ch = _child(
                         rec, "docs_chunk", {"section": section or "",
-                                            "body": prose.strip()},
-                        part, topic=section or base_topic, subtopic=section))
+                                            "body": body},
+                        part, topic=section or base_topic,
+                        subtopic=section or "",
+                        section_path=section_path)
+                    if _child_note:
+                        ch.checks.setdefault("chunk_evidence", {})
+                        ch.checks["chunk_evidence"].update(_child_note)
+                    children.append(ch)
         if children:
             return children
 
@@ -239,7 +285,8 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Rec
             rec, "qa",
             {"question": question[:500], "answer": answer[:20000]},
             len(qa_children) + 1,
-            topic=question[:80], subtopic=derive_topic_label(rec)))
+            topic=question[:80], subtopic=derive_topic_label(rec),
+            section_path=question[:120]))
     if len(qa_children) >= 1 and not has_code:
         return qa_children
 
@@ -291,9 +338,24 @@ def _norm_lang(lang: str) -> str:
     return aliases.get(lang, lang)
 
 
+def _generic_headings() -> frozenset[str]:
+    """Generic headings (lazy import to avoid a circular dependency)."""
+    from ..quality.content_analysis import GENERIC_HEADINGS
+    return GENERIC_HEADINGS
+
+
 def _child(parent: Record, record_type: str, fields: dict[str, Any],
-           part: int, topic: str = "", subtopic: str = "") -> Record:
-    """Build a typed child record inheriting the parent's provenance."""
+           part: int, topic: str = "", subtopic: str = "",
+           section_path: str = "") -> Record:
+    """Build a typed child record inheriting the parent's provenance.
+
+    Language (prose and code) is detected per child — never inherited as a
+    guess from the parent repository — with confidence + evidence recorded
+    in ``checks``.  The heading path and any original (possibly generic)
+    heading are preserved as metadata.
+    """
+    from ..quality.content_analysis import (detect_code_language,
+                                            detect_prose_language)
     text = _child_text(record_type, fields)
     child = replace(parent)
     child.id = ""                                  # recomputed from content
@@ -312,6 +374,33 @@ def _child(parent: Record, record_type: str, fields: dict[str, Any],
     child.extraction = {**parent.extraction,
                         "structured": True, "part": part,
                         "parent_id": parent.id}
+    if section_path:
+        child.extraction["section_path"] = section_path[-300:]
+    if parent.extraction.get("original_heading"):
+        child.extraction.setdefault("original_heading",
+                                    parent.extraction["original_heading"])
+    # honest per-record language: code language from content when the fence
+    # did not declare one; prose language via script/stopword heuristic
+    lang_ev: dict[str, Any] = {}
+    if record_type in ("code", "coding_qa", "code_completion"):
+        declared = str(fields.get("code_language", "") or "")
+        lang, conf = detect_code_language(fields.get("code", "") or "",
+                                          declared)
+        fields["code_language"] = lang or declared
+        if lang and not declared:
+            lang_ev["code_language_detected"] = lang
+            lang_ev["code_language_confidence"] = conf
+    else:
+        plang, pconf = detect_prose_language(text)
+        if plang and plang != "unknown":
+            child.language = plang
+            lang_ev["prose_language_confidence"] = pconf
+        else:
+            child.language = ""
+            lang_ev["prose_language"] = "unknown"
+            lang_ev["reason"] = "low_confidence_no_guess"
+    if lang_ev:
+        child.checks["language_evidence"] = lang_ev
     child.finalize()
     return child
 

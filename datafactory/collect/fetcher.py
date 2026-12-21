@@ -40,6 +40,7 @@ class FetchResult:
     truncated: bool = False
     final_url: str = ""
     content_type: str = ""
+    from_cache: bool = False
 
     @property
     def text(self) -> str:
@@ -100,8 +101,10 @@ class AsyncFetcher:
     """Polite, resilient async fetcher shared by all providers/crawlers."""
 
     def __init__(self, cfg: NetworkConfig, client: httpx.AsyncClient | None = None,
+                 validator_store: Any = None,
                  rate_limiter: HostRateLimiter | None = None):
         self.cfg = cfg
+        self.validator_store = validator_store
         self._owns_client = client is None
         limits = httpx.Limits(max_connections=32, max_keepalive_connections=16,
                               keepalive_expiry=30.0)
@@ -150,8 +153,18 @@ class AsyncFetcher:
                     check_robots: bool = True,
                     max_bytes: int | None = None) -> FetchResult:
         """Fetch a URL with retries/backoff. Returns a FetchResult (never raises
-        for ordinary network/HTTP errors)."""
+        for ordinary network/HTTP errors).
+
+        When a validator store is attached, conditional requests
+        (If-None-Match / If-Modified-Since) are sent for previously seen
+        URLs; a 304 is served from the stored small-response body (see
+        :mod:`datafactory.collect.revalidate`)."""
         max_bytes = max_bytes or self.cfg.max_response_bytes
+        reval_headers = {}
+        if self.validator_store is not None and method == "GET":
+            reval_headers = self.validator_store.validators_for(url)
+        if reval_headers:
+            headers = {**(headers or {}), **reval_headers}
         if check_robots and not await self.robots.can_fetch(url):
             self.stats["robots_blocked"] += 1
             return FetchResult(url=url, ok=False, status=0,
@@ -171,6 +184,31 @@ class AsyncFetcher:
                 result = await self._fetch_once(url, method, headers, max_bytes)
                 result.attempts = attempt + 1
                 result.elapsed = time.monotonic() - started
+                if result.status == 304 and self.validator_store is not None:
+                    body = self.validator_store.cached_body(url)
+                    if body:
+                        # not modified: serve the stored body, no transfer
+                        self.validator_store.note_304(url)
+                        result.ok = True
+                        result.body = body
+                        result.from_cache = True
+                        self.stats["requests"] += 1
+                        return result
+                    # 304 without a cached body (oversize response): re-fetch
+                    # once WITHOUT the conditional headers to get the content
+                    plain_headers = {k: v for k, v in (headers or {}).items()
+                                     if k not in ("If-None-Match",
+                                                  "If-Modified-Since")}
+                    result = await self._fetch_once(url, method, plain_headers,
+                                                    max_bytes)
+                    result.attempts = attempt + 1
+                    result.elapsed = time.monotonic() - started
+                    self.stats["revalidated_refetch"] = \
+                        self.stats.get("revalidated_refetch", 0) + 1
+                if result.ok and self.validator_store is not None \
+                        and method == "GET" and result.body:
+                    self.validator_store.record(url, result.headers,
+                                                result.body)
                 if result.ok or result.status not in RETRYABLE_STATUS:
                     self.stats["requests"] += 1
                     if not result.ok:

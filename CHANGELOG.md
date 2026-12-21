@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.4.0 (2026-12-21)
+
+**Speed + data-quality upgrade: honest verification semantics, record-level
+relevance/language/safety analysis, hard export byte budgets, ledger fixes,
+faster pipeline.**
+
+### Changed — verification semantics (breaking, per spec §E)
+- `VERIFIED` now requires **independent, reproducible evidence**:
+  corroboration across *genuinely independent registrable domains* (mirrors
+  of the same site do not count) or code that passed sandboxed execution.
+  Complete provenance/HTTPS/license now yields **LIKELY**
+  (`primary_source_complete_provenance`), never VERIFIED.
+- Safety-flagged records (dangerous commands) are capped at LIKELY and
+  quarantined in strict mode — never presented as "verified safe".
+- Strict profile (`--quality strict`) therefore exports less than before;
+  balanced remains the default. Documented in README + BENCHMARKS.
+
+### Added — record-level quality (spec §D, §I)
+- `datafactory/quality/content_analysis.py`: content-based code-language
+  detection with confidence; prose-language heuristic (script + calibrated
+  stopword coverage, honest `unknown`); navigation/marketing detection
+  (badges, link lists, sponsor blocks); chunk-completeness detection +
+  sentence-edge trimming; transparent difficulty classification with
+  confidence + reasons (honest unknown); dangerous-command scan (chmod 777,
+  rm -rf /, shell=True, curl|sh, fork bombs, ...); registrable-domain helper.
+- Language routing: other-language code children are routed out of
+  language-specific datasets (`language_mismatch:<lang>`, parent-level
+  rejection with reasons) — no more shell/Git-only/Clojure records in a
+  Python dataset. Mixed records keep the target-language code with notes.
+- Generic headings ("Contents", "Usage", "Installation") no longer become
+  semantic titles; the deepest non-generic ancestor heading (or a
+  content-derived fallback) is used; original headings kept as metadata.
+- `section_path` (heading hierarchy) stored per child record.
+- Export schema: `quality.difficulty` (level/confidence/reasons),
+  `quality.safety_flags`, `quality.language_evidence` nested fields.
+- 25 new regression tests covering the 18 spec requirements (§I.1–I.18).
+
+### Changed — accounting & budgets (spec §G, §K)
+- **Hard export byte budget**: `target_size` now caps FINAL exported bytes;
+  a record that would exceed it is skipped (counted, quarantined with
+  `export_budget_exceeded`) and the run stops. `export.allow_overshoot`
+  restores the old unbounded behavior. `budget_exhausted`,
+  `budget_skipped_records` reported in manifest + result.
+- Per-provider budget ALLOCATION replaces per-provider full targets: one
+  global raw budget (target × 3, capped) split with explicit weights; the
+  allocation is recorded in the plan + manifest.
+- Ledger fixes: collect stage accepts consumed *items* (1→N record expansion
+  documented in stage notes); resumed/duplicate deliveries enter the ledger
+  then skip (invariant `in == out` now holds on every path); routed children
+  no longer counted as ledger rejections.
+- Shortfall report treats an exhausted export budget as target met (the
+  requested size was delivered).
+
+### Added — network efficiency (spec §C.5)
+- Conditional requests: `If-None-Match`/`If-Modified-Since` via a bounded,
+  atomic `ValidatorStore`; 304 answers serve the cached small-response body
+  (zero content transfer); oversize responses revalidate validators but
+  refetch without headers on 304. Live-tested against PyPI (etag + 304 +
+  cached-body round trip).
+
+### Changed — speed (spec §C, phase 5)
+- Weighted quality-pattern lists (dataset-card, promo, injection) compiled
+  once at import; MinHash signature single-pass fusion (identical output,
+  measured on the 400-doc corpus).
+- Measured (3 repeatable runs each, same machine): v0.4 mean wall 0.903 s
+  vs v0.3 1.006 s (−10.3%), accepted/s 115.3 vs 103.8 (+11.1%), peak RSS
+  ~45.9 MB — **faster while adding every new quality check**.
+- Live 10 MB run: 1141 records / 10.00 MB, invariants OK, reconciled,
+  quality metrics improved (see docs/BASELINE_AUDIT_v04.md).
+
+### Docs
+- `docs/BASELINE_AUDIT_v04.md` (measured defect table), `docs/
+  OPEN_SOURCE_RESEARCH.md` (studied projects, licenses, decisions),
+  README/BENCHMARKS/configuration refreshed.
+
 ## 0.3.0 (2026-12-21)
 
 **General-topic planner, more real connectors, streaming HF rows, honest

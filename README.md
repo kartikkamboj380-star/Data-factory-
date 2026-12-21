@@ -155,7 +155,7 @@ Resume later with `datafactory resume --workdir workdir`.
 
 | Profile | Final export contains | Early filters | Strict guarantee |
 |---|---|---|---|
-| `strict` | **VERIFIED only** (schema-valid, license known) | full suite | yes — quarantine with reasons |
+| `strict` | **VERIFIED only** (independent corroboration or sandboxed execution) | full suite | yes — quarantine with reasons |
 | `balanced` (default) | VERIFIED + LIKELY | full suite | fast mode never weakens the gate |
 | `fast` | VERIFIED + LIKELY (same gate as balanced) | cheaper (no contradiction scan, 32-perm MinHash) | acceptance unchanged |
 
@@ -164,6 +164,27 @@ acceptance policy**. If a requested dataset type cannot be fully verified
 automatically (e.g. code in languages without a parser), those records are
 marked `NOT_RUN`/`LIKELY` and strict mode quarantines them instead of
 pretending they were verified.
+
+**Verification semantics (v0.4):** complete provenance, HTTPS, package
+metadata or a passing syntax check is **credible but not verified** — such
+records are `LIKELY`. `VERIFIED` requires independent evidence:
+corroboration across genuinely independent registrable domains (mirrors of
+the same upstream site do not count) or code that passed sandboxed
+execution. Records with dangerous-content flags (`chmod 777`, `shell=True`,
+`curl | sh`, ...) are capped at `LIKELY` and quarantined in strict mode.
+
+**Target size semantics (v0.4):** `target_size` is a **hard cap on final
+exported bytes** — a record that would exceed it is skipped (counted,
+`export_budget_exceeded`) and the export stops; reports include
+`budget_exhausted` and `budget_skipped_records`. Set
+`export.allow_overshoot: true` to restore unbounded export.
+
+**Record-level quality (v0.4):** every record gets honest language
+identification with confidence (unknown when uncertain), content-based code
+language detection with other-language routing (no shell/Git-only records in
+a Python dataset), navigation/marketing rejection, chunk-completeness
+trimming, transparent difficulty classification with recorded evidence, and
+dangerous-command flagging.
 
 ### Demonstration (real sources)
 

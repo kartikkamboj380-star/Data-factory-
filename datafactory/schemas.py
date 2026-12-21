@@ -314,6 +314,14 @@ def export_view(rec: Record) -> dict[str, Any]:
             "checks_failed": checks_failed,
             "evidence": rec.verification_evidence,
             "reason_codes": list(rec.verdict_reasons),
+            # honest difficulty evidence when present (level may be "" when
+            # the classifier was uncertain — recorded, never guessed)
+            **({"difficulty": rec.checks["difficulty_evidence"]}
+               if rec.checks.get("difficulty_evidence") else {}),
+            **({"safety_flags": rec.checks["safety_flags"]}
+               if rec.checks.get("safety_flags") else {}),
+            **({"language_evidence": rec.checks["language_evidence"]}
+               if rec.checks.get("language_evidence") else {}),
         },
         "verdict_reasons": rec.verdict_reasons,
         "quality_scores": rec.quality_scores,

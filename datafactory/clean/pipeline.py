@@ -21,6 +21,9 @@ from typing import Iterable
 from ..config import QualityConfig
 from ..extract.structuring import structure_records
 from ..quality.code_verify import scan_and_redact_secrets
+from ..quality.content_analysis import (danger_scan,
+                                        is_navigation_or_marketing,
+                                        detect_code_language)
 from ..records import Record
 from ..storage.chunkstore import DedupIndex
 from . import quality_checks as qc
@@ -44,7 +47,8 @@ class CleanPipeline:
                  topic_keywords: list[str] | None = None,
                  min_relevance: float = 0.0,
                  record_types: list[str] | None = None,
-                 difficulty: str = ""):
+                 difficulty: str = "",
+                 topic_language: str = ""):
         self.cfg = cfg
         self.index = index
         self.keywords = topic_keywords or []
@@ -54,6 +58,10 @@ class CleanPipeline:
         self.record_types = {t.strip().lower() for t in (record_types or [])
                              if t.strip() and t.strip().lower() != "mixed"}
         self.difficulty = (difficulty or "").strip().lower()
+        # target programming language for language routing: code records in
+        # *other* languages are rejected honestly (language_mismatch) instead
+        # of polluting e.g. a Python-only dataset with shell/Git/Clojure
+        self.topic_language = (topic_language or "").strip().lower()
         self.hasher = MinHasher(num_perm=cfg.minhash_num_perm,
                                 bands=cfg.minhash_bands)
         self._seen_exact: set[str] = set()   # in-run exact cache (bounded)
@@ -83,7 +91,13 @@ class CleanPipeline:
             self._reject(rec, out, ["duplicate_exact"], res)
             return
 
-        # 2) structural / encoding / boilerplate / spam / contamination
+        # 2) record-level relevance: navigation lists, badge marketing
+        nav, nav_reason = is_navigation_or_marketing(rec.text)
+        if nav:
+            self._reject(rec, out, [nav_reason], res)
+            return
+
+        # 2b) structural / encoding / boilerplate / spam / contamination
         qc.check_encoding(rec.text, res)
         qc.check_structure(rec.text, self.cfg.min_text_chars,
                            self.cfg.min_word_count,
@@ -118,6 +132,17 @@ class CleanPipeline:
 
         # 5) structure into typed children; dedup each on task content
         children = structure_records(rec)
+        children, routed = self._route_languages(children, out)
+        if not children:
+            # every child was another-language content -> reject the PARENT
+            # (the parent is the ledger unit; routed languages are recorded
+            # in the reasons and stats)
+            langs = ",".join(sorted(routed)) or "other"
+            rec.checks["reject_reasons"] = [f"language_mismatch:{langs}"]
+            out.add_stat(f"reject:language_mismatch_{langs}")
+            out.add_stat("rejected")
+            out.rejected.append((rec, [f"language_mismatch:{langs}"]))
+            return
         if self.record_types:
             wanted = set(self.record_types)
             typed = [c for c in children if c.record_type in wanted]
@@ -126,10 +151,21 @@ class CleanPipeline:
                 typed = [c for c in children
                          if c.record_type == "docs_chunk"]
             if not typed:
+                rec.checks["reject_reasons"] = ["record_type_filtered"]
                 out.add_stat("reject:record_type_filtered")
                 out.add_stat("rejected")
+                out.rejected.append((rec, ["record_type_filtered"]))
                 return
             children = typed
+        # 5b) safety flags: dangerous commands/code are kept but marked —
+        # the verifier caps them at LIKELY (never "verified safe")
+        if self.cfg.safety_flags:
+            for child in children:
+                hits = danger_scan(child.text)
+                if hits:
+                    child.checks["safety_flags"] = hits
+                    child.verdict_reasons.append("safety_flagged")
+                    out.add_stat("safety_flagged", 1)
         if self.difficulty and self.difficulty != "mixed":
             for child in children:
                 if not child.difficulty:
@@ -159,6 +195,47 @@ class CleanPipeline:
             out.rejected.append((rec, ["duplicate_task_content"]))
             out.add_stat("reject:duplicate_task_content")
             out.add_stat("rejected")
+
+    def _route_languages(self, children: list[Record],
+                         out: CleanResult
+                         ) -> tuple[list[Record], list[str]]:
+        """Route records whose code is a different language than the target.
+
+        A Python-target dataset must not silently contain shell/Git-only/
+        Clojure/PowerShell "learning content".  Code children whose language
+        does not match the target are ROUTED OUT (returned as routed) — the
+        caller rejects the parent when nothing remains.  Routed children are
+        counted via stats, never as ledger rejections (children are not the
+        ledger unit).
+        """
+        if not self.topic_language:
+            return children, []
+        aliases = {"csharp": "c#", "cpp": "c++", "golang": "go",
+                   "dotnet": ".net"}
+        target = aliases.get(self.topic_language, self.topic_language)
+        kept: list[Record] = []
+        routed_langs: list[str] = []
+        for child in children:
+            if child.record_type not in ("code", "coding_qa",
+                                         "code_completion"):
+                kept.append(child)
+                continue
+            code = str(child.fields.get("code", "") or "")
+            detected, conf = detect_code_language(code)
+            detected_n = aliases.get(detected, detected)
+            if not detected_n or detected_n == target \
+                    or detected_n == self.topic_language:
+                kept.append(child)
+                continue
+            routed_langs.append(detected_n)
+            child.checks["language_evidence"] = {
+                **(child.checks.get("language_evidence") or {}),
+                "routed_code_language": detected_n,
+                "confidence": conf}
+            out.add_stat(f"routed_children_{detected_n}")
+        if routed_langs:
+            out.add_stat("routed_children", len(routed_langs))
+        return kept, routed_langs
 
     def _child_is_duplicate(self, child: Record, out: CleanResult) -> bool:
         """Exact + near dedup on the child's canonical task content."""

@@ -4,6 +4,42 @@ All numbers below are actual runs on the documented hardware with the exact
 commands shown. No target was invented: where sources ran out, we report
 the actual measured size.
 
+## 0.0 v0.4 before/after — same fixed input, same machine (2026-12-21)
+
+Benchmark: deterministic 400-doc corpus, `python -m datafactory.cli
+benchmark --profile standard`. Three repeatable runs per version; variance
+shown. v0.3 = commit `56b6ea0` in a clean worktree; v0.4 = this branch.
+
+| Metric | v0.3 (3 runs) | v0.4 (3 runs) | Delta |
+|---|---|---|---|
+| Wall (s) | 1.072 / 0.934 / 1.011 (mean 1.006) | 0.953 / 0.884 / 0.873 (mean **0.903**) | **−10.3%** |
+| Accepted/s | 97.0 / 111.4 / 102.9 (mean 103.8) | 109.2 / 117.6 / 119.2 (mean **115.3**) | **+11.1%** |
+| Clean stage (s) | 1.022 / 0.884 / 0.948 (mean 0.951) | 0.907 / 0.838 / 0.816 (mean 0.854) | −10.2% |
+| Peak RSS | ~45.7 MB | ~45.9 MB | +0.2 MB (new checks) |
+
+v0.4 is faster than v0.3 **while adding** per-record language detection,
+danger scans, navigation/marketing detection, difficulty evidence and chunk
+completeness — paid for by compiling the weighted pattern lists once and
+fusing the MinHash signature pass (identical signatures, verified).
+
+Quality before/after on the live 10 MB task: see
+[docs/BASELINE_AUDIT_v04.md](docs/BASELINE_AUDIT_v04.md) (byte overshoot
+19.46 MB → 10.00 MB; false-VERIFIED 348 → 0; labeled languages 8 → 256).
+
+Strict-profile note: with honest semantics, strict exports only
+independently-verified records, so the 400-doc single-host benchmark
+exports **0** under strict (nothing corroborated). This is correct behavior,
+not a regression — use `balanced` (default) unless you run multi-source
+corroboration or sandboxed execution.
+
+## 0.0.1 Conditional revalidation (live-tested)
+
+Two sequential fetches of `https://pypi.org/pypi/six/json` with the
+`ValidatorStore`: first 200 (40,256 B), second **304 → served from the
+stored body** (40,256 B, byte-identical, no content transfer). Oversize
+responses keep validators; a 304 without a cached body re-fetches once
+without the conditional headers (correctness preserved).
+
 ## 0. v0.3 benchmarks (current code, 2026-12-21)
 
 **Hardware:** 2 vCPU, 3.9 GB RAM, ~19 GB free disk, Python 3.11.2, Linux 6.1
