@@ -218,9 +218,11 @@ class Crawler:
                 continue
             result = await self.fetcher.fetch(url)
             if not result.ok:
-                if attempts < 3 and result.status not in (404, 410, 451):
-                    self.frontier.frontier_fail(url,
-                                                result.error or f"status_{result.status}")
+                retryable = attempts < 3 and result.status not in (
+                    404, 410, 451)
+                if retryable:
+                    self.frontier.frontier_fail(
+                        url, result.error or f"status_{result.status}")
                 else:
                     self.frontier.frontier_fail(
                         url, result.error or f"status_{result.status}",

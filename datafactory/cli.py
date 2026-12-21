@@ -76,9 +76,18 @@ def _build_config(args: argparse.Namespace) -> Config:
     if getattr(args, "adapter", None):
         overrides.setdefault("export", {})
         overrides["export"]["adapter_format"] = args.adapter
+    if getattr(args, "record_types", None):
+        overrides["record_types"] = [t.strip() for t in
+                                     args.record_types.split(",") if t.strip()]
+    if getattr(args, "difficulty", None):
+        overrides["difficulty"] = args.difficulty
+    if getattr(args, "language", None) and not overrides.get("languages"):
+        overrides["languages"] = args.language
     if getattr(args, "log_level", None):
         overrides["log_level"] = args.log_level
     cfg = load_config(getattr(args, "config", None), overrides)
+    cfg.hardware_mode = getattr(args, "hardware", None) or "auto"
+    cfg.max_ram_mb = getattr(args, "max_ram_mb", None) or 0
     return cfg
 
 
@@ -220,6 +229,81 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_create(args: argparse.Namespace) -> int:
+    """Create a dataset for a topic: the primary automated entry point."""
+    cfg = _build_config(args)
+    _setup_logging(args.log_level or cfg.log_level)
+    topic = args.topic.strip()
+    if not topic:
+        print("error: empty --topic", file=sys.stderr)
+        return 2
+    # Compose the same natural-language instruction the planner consumes.
+    parts = [f"Create a {topic} dataset"]
+    if args.record_types and "mixed" not in args.record_types:
+        parts.append(f"as {' and '.join(args.record_types.split(','))} records")
+    instruction = " ".join(parts)
+    return asyncio.run(_run_job(cfg, instruction, resume=False))
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    """Dry-run: show the collection plan + resource estimate, collect nothing."""
+    cfg = _build_config(args)
+    instruction = " ".join(args.instruction).strip() or cfg.topic or "general"
+    if args.topic:
+        instruction = f"Create a {args.topic.strip()} dataset"
+    from .agent.planner import build_plan
+    from .hardware import HardwareProfile
+    from .util import human_size
+    plan = build_plan(instruction, cfg)
+    prof = HardwareProfile.detect(mode=cfg.hardware_mode,
+                                  max_ram_mb=cfg.max_ram_mb)
+    budget = prof.collection_budget(plan.target_bytes, cfg.workdir)
+    print(json.dumps({
+        "instruction": instruction,
+        "dataset_name": plan.dataset_name,
+        "topic_label": plan.topic_label,
+        "dataset_type": plan.dataset_type,
+        "language": plan.language,
+        "languages_scope": plan.languages,
+        "region": plan.region,
+        "target_size": plan.target_size,
+        "target_bytes": plan.target_bytes,
+        "quality_profile": plan.quality_profile,
+        "record_types": plan.record_types or ["mixed (planner default)"],
+        "difficulty": plan.difficulty or "mixed (unfiltered)",
+        "subtopic_plan": [
+            {"subtopic": s, "budget_bytes": plan.subtopic_budgets.get(s, 0)}
+            for s in plan.subtopics],
+        "providers": [{"name": p.name, "rationale": p.rationale}
+                      for p in plan.providers],
+        "export_formats": plan.export_formats,
+        "notes": plan.notes,
+        "resource_estimate": {
+            "mode": prof.effective_mode,
+            "recommended_workers": budget["workers"],
+            "batch_size": budget["batch_size"],
+            "disk_budget": human_size(budget["max_disk_bytes"]),
+            "disk_free": human_size(budget["disk_free_bytes"]),
+            "ram_budget_mb": budget["ram_budget_mb"],
+            "workdir": cfg.workdir,
+        },
+        "note": "dry-run only: no collection performed; time estimates "
+                "depend on network conditions and are not promised",
+    }, indent=2, ensure_ascii=False, default=str))
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Print the hardware/resource report (CPU, RAM, disk, GPU, tuning)."""
+    from .hardware import HardwareProfile, format_hardware_report
+    prof = HardwareProfile.detect(mode=args.mode,
+                                  max_ram_mb=args.max_ram_mb or 0)
+    print(format_hardware_report(prof))
+    if args.json:
+        print(json.dumps(prof.to_dict(), indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_inspect(args: argparse.Namespace) -> int:
     """Summarize an export directory: counts, verdicts, types, licenses."""
     from .report.inspect import inspect_export
@@ -338,6 +422,71 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("providers", help="list available data sources")
     sp.set_defaults(func=cmd_providers)
 
+    sp = sub.add_parser("create", help="create a dataset for a topic "
+                        "(primary entry point)")
+    sp.add_argument("--topic", required=True,
+                    help='topic, e.g. "Python programming beginner to '
+                         'advanced"')
+    sp.add_argument("--target-size", default=None, dest="target_size",
+                    help="e.g. '10 GB', '500 MB'")
+    sp.add_argument("--output", "--workdir", dest="workdir", default=None,
+                    help="output working directory")
+    sp.add_argument("--language", default=None,
+                    help="natural language(s), e.g. 'en' or 'hi,en'")
+    sp.add_argument("--record-types", default=None, dest="record_types",
+                    help="comma list: qa,instruction,code,explanation,"
+                         "tutorial,document or 'mixed'")
+    sp.add_argument("--difficulty", default=None,
+                    choices=["beginner", "intermediate", "advanced",
+                             "expert", "mixed"],
+                    help="difficulty focus")
+    sp.add_argument("--quality", default=None,
+                    choices=["fast", "balanced", "strict"])
+    sp.add_argument("--hardware", default="auto",
+                    choices=["auto", "cpu", "gpu"],
+                    help="hardware mode (auto falls back to CPU honestly)")
+    sp.add_argument("--max-ram-mb", type=int, default=None,
+                    dest="max_ram_mb")
+    sp.add_argument("--provider", action="append", dest="provider",
+                    help="force provider(s), repeatable")
+    sp.add_argument("--format", action="append",
+                    choices=["jsonl", "json", "csv", "txt", "parquet"])
+    sp.add_argument("--dataset-name", default=None, dest="dataset_name")
+    sp.add_argument("--adapter", default=None,
+                    choices=["chat", "instruction_io"])
+    sp.add_argument("--keep-raw", action="store_true", dest="keep_raw")
+    sp.add_argument("--keep-intermediate", action="store_true",
+                    dest="keep_intermediate")
+    sp.add_argument("--cache-dir", default=None, dest="cache_dir")
+    sp.add_argument("--max-cache-size", default=None, dest="max_cache_size")
+    sp.add_argument("--no-robots", action="store_true", dest="no_robots")
+    sp.add_argument("--config", default=None, help="config YAML path")
+    sp.add_argument("--log-level", default=None,
+                    choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    sp.set_defaults(func=cmd_create)
+
+    sp = sub.add_parser("plan", help="dry-run: show the plan and resource "
+                        "estimate without collecting")
+    sp.add_argument("instruction", nargs="*", help="dataset instruction")
+    sp.add_argument("--topic", default=None)
+    sp.add_argument("--target-size", default=None, dest="target_size")
+    sp.add_argument("--workdir", default=None, dest="workdir")
+    sp.add_argument("--config", default=None)
+    sp.add_argument("--quality", default=None,
+                    choices=["fast", "balanced", "strict"])
+    sp.add_argument("--record-types", default=None, dest="record_types")
+    sp.add_argument("--difficulty", default=None)
+    sp.add_argument("--language", default=None)
+    sp.set_defaults(func=cmd_plan)
+
+    sp = sub.add_parser("doctor", help="hardware/resource report")
+    sp.add_argument("--mode", default="auto",
+                    choices=["auto", "cpu", "gpu"])
+    sp.add_argument("--max-ram-mb", type=int, default=None,
+                    dest="max_ram_mb")
+    sp.add_argument("--json", action="store_true", dest="json")
+    sp.set_defaults(func=cmd_doctor)
+
     sp = sub.add_parser("run", help="start a dataset creation job")
     sp.add_argument("instruction", nargs="+", help="dataset instruction")
     sp.add_argument("--target-size", default=None,
@@ -369,6 +518,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--adapter", default=None,
                     choices=["chat", "instruction_io"],
                     help="fine-tuning export adapter (default: canonical)")
+    sp.add_argument("--hardware", default=None,
+                    choices=["auto", "cpu", "gpu"],
+                    help="hardware mode")
+    sp.add_argument("--max-ram-mb", type=int, default=None,
+                    dest="max_ram_mb")
     add_common(sp)
     sp.set_defaults(func=cmd_run)
 

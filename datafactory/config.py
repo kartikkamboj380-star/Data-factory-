@@ -24,7 +24,8 @@ DEFAULT_CONFIG_PATHS = [
 
 @dataclass
 class NetworkConfig:
-    user_agent: str = "DataFactoryBot/0.1 (+https://github.com/datafactory; dataset research)"
+    # dataset-research crawler identity
+    user_agent: str = ("DataFactoryBot/0.1 (+https://github.com/datafactory)")
     timeout_seconds: float = 30.0
     connect_timeout_seconds: float = 10.0
     max_retries: int = 3
@@ -139,6 +140,14 @@ class Config:
     # dataset natural-language scope (e.g. "hi,en") and region context ("IN")
     languages: str = ""
     region: str = ""
+    # requested record types (empty = mixed/all); e.g. ["qa", "code"]
+    record_types: list[str] = field(default_factory=list)
+    # difficulty focus: beginner|intermediate|advanced|expert|mixed|""
+    difficulty: str = ""
+    # hardware mode: auto | cpu | gpu (auto falls back to CPU honestly)
+    hardware_mode: str = "auto"
+    # RAM cap in MB (0 = use measured available-RAM bounds)
+    max_ram_mb: int = 0
 
     network: NetworkConfig = field(default_factory=NetworkConfig)
     crawl: CrawlConfig = field(default_factory=CrawlConfig)
@@ -154,6 +163,20 @@ class Config:
     provider_options: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # ------------------------------------------------------------------ util
+    def to_dict(self) -> dict[str, Any]:
+        """Complete effective config as a JSON-safe dict (reproducibility)."""
+        import dataclasses
+        try:
+            return dataclasses.asdict(self)
+        except (TypeError, ValueError):  # pragma: no cover
+            out: dict[str, Any] = {}
+            for f in dataclasses.fields(self):
+                val = getattr(self, f.name)
+                out[f.name] = val if isinstance(
+                    val, (str, int, float, bool, list, dict, type(None))
+                ) else str(val)
+            return out
+
     @property
     def target_bytes(self) -> int:
         return parse_size(self.target_size)

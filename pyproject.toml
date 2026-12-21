@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datafactory"
-version = "0.1.0"
+version = "0.3.0"
 description = "DATA FACTORY - Autonomous AI Dataset Creation Agent"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,3 +34,10 @@ markers = [
     "network: tests that require outbound network access",
     "slow: long-running tests",
 ]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint.per-file-ignores]
+# long HTML fixture literals in the local HTTP test server
+"tests/conftest.py" = ["E501"]
