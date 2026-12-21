@@ -1,0 +1,68 @@
+# ============================================================
+# Example: C# / .NET programming dataset (spec §12)
+# Real sources: GitHub (.cs files via tarball extraction),
+# Microsoft docs (sitemap crawl), Hugging Face rows, open web.
+# ============================================================
+workdir: workdir-csharp
+dataset_name: csharp-dotnet
+topic: C# .NET ASP.NET Core programming
+dataset_type: programming
+target_size: 100 MB
+log_level: INFO
+
+providers:
+  - github
+  - docs
+  - huggingface
+
+provider_options:
+  github:
+    # GitHub code/repo search tuned for C# material (spec §3)
+    query: 'csharp OR aspnetcore OR ".NET" in:name,description,readme stars:>10'
+    max_results: 120
+    fetch_files: true
+    file_extensions: [".cs", ".md", ".cshtml", ".razor", ".json"]
+    max_files_per_repo: 20
+    max_file_bytes: 262144
+    concurrency: 4
+  docs:
+    # Official Microsoft documentation (respect robots + rate limits)
+    seed_urls:
+      - "https://learn.microsoft.com/en-us/dotnet/"
+      - "https://learn.microsoft.com/en-us/aspnet/core/"
+    max_pages: 400
+  huggingface:
+    query: "csharp dotnet code"
+    rows: true
+    max_results: 40
+    max_files_per_dataset: 2
+    max_rows_per_file: 50
+
+crawl:
+  concurrency: 8
+  adaptive_concurrency: true
+  same_domain_only: false
+  allowed_domains:
+    - learn.microsoft.com
+    - docs.microsoft.com
+  max_depth: 3
+
+quality:
+  min_relevance: 0.05
+  # acceptance policy: plausible-but-uncorroborated rows stay included
+  accepted_labels: [VERIFIED, LIKELY, UNCERTAIN]
+  min_quality_score: 0.0
+  validate_code_syntax: true
+
+export:
+  formats: [jsonl, parquet]
+  task_format: auto
+  provenance: separate
+  include_uncertain: true
+
+accel:
+  mode: auto          # GPU only if the runtime confirms one (CPU fallback)
+
+resources:
+  workers: auto       # auto = detected cores - 1
+  memory_budget_gb: auto

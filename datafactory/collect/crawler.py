@@ -248,41 +248,47 @@ class Crawler:
             url: str = item["url"]
             depth: int = int(item.get("depth", 0))
             attempts: int = int(item.get("attempts", 0))
-            if not self.scope.allows(url, depth):
-                self.frontier.frontier_fail(url, "out_of_scope", retry=False)
-                continue
-            # Adaptive gate: never more in-flight fetches than the tuner's
-            # current limit (spec §8).
-            if self.gate is not None:
-                await self.gate.slot()
+            self._active += 1
             try:
-                result = await self.fetcher.fetch(url)
-            finally:
+                if not self.scope.allows(url, depth):
+                    self.frontier.frontier_fail(url, "out_of_scope", retry=False)
+                    continue
+                # Adaptive gate: never more in-flight fetches than the tuner's
+                # current limit (spec §8).
                 if self.gate is not None:
-                    self.gate.release()
-            if not result.ok:
-                if attempts < 3 and result.status not in (404, 410, 451):
-                    self.frontier.frontier_fail(url,
-                                                result.error or f"status_{result.status}")
-                else:
-                    self.frontier.frontier_fail(
-                        url, result.error or f"status_{result.status}",
-                        retry=False)
-                    self.pages_failed += 1
-                continue
-            self.pages_fetched += 1
-            self.scope.note_fetched(url)
-            if not (self.defer_complete and self.on_page):
-                self.frontier.frontier_complete(url)
-            links: list[str] = []
-            ctype = result.content_type.lower()
-            if "html" in ctype or result.body[:200].lstrip()[:1] == b"<":
-                links = extract_links(result.text, result.final_url or url)
-                new = [l for l in links if self.scope.allows(l, depth + 1)]
-                if new and depth < self.cfg.max_depth:
-                    self.frontier.frontier_add(
-                        [(l, item.get("provider", "web"), depth + 1, {})
-                         for l in new])
-            if self.on_page:
-                await self.on_page(PageEvent(result=result, depth=depth,
-                                             links=links, claimed_url=url))
+                    await self.gate.slot()
+                try:
+                    result = await self.fetcher.fetch(url)
+                finally:
+                    if self.gate is not None:
+                        self.gate.release()
+                if not result.ok:
+                    if attempts < 3 and result.status not in (404, 410, 451):
+                        self.frontier.frontier_fail(url,
+                                                    result.error or f"status_{result.status}")
+                    else:
+                        self.frontier.frontier_fail(
+                            url, result.error or f"status_{result.status}",
+                            retry=False)
+                        self.pages_failed += 1
+                    continue
+                self.pages_fetched += 1
+                self.scope.note_fetched(url)
+                if not (self.defer_complete and self.on_page):
+                    self.frontier.frontier_complete(url)
+                links: list[str] = []
+                ctype = result.content_type.lower()
+                if "html" in ctype or result.body[:200].lstrip()[:1] == b"<":
+                    links = extract_links(result.text, result.final_url or url)
+                    new = [l for l in links if self.scope.allows(l, depth + 1)]
+                    if new and depth < self.cfg.max_depth:
+                        self.frontier.frontier_add(
+                            [(l, item.get("provider", "web"), depth + 1, {})
+                             for l in new])
+                if self.on_page:
+                    await self.on_page(PageEvent(result=result, depth=depth,
+                                                 links=links, claimed_url=url))
+            finally:
+                # In-flight guard: run() must not treat a claimed-but-still-
+                # fetching URL as drained (the original loop raced here).
+                self._active -= 1

@@ -1,0 +1,27 @@
+# ============================================================
+# GPU-enabled configuration with automatic CPU fallback (spec §12)
+#
+# `mode: gpu` requests GPU acceleration for the stages that benefit
+# from it (similarity batch math).  If no compatible GPU is confirmed
+# by the runtime, the job continues correctly on CPU — it never
+# crashes and never claims GPU usage that did not happen.
+# ============================================================
+workdir: workdir-gpu
+dataset_name: gpu-accelerated
+
+accel:
+  mode: gpu
+  gpu_batch_size: 64
+  vram_margin_gb: 1.5   # keep this much VRAM free; OOM -> smaller batches
+
+resources:
+  workers: auto
+  memory_budget_gb: auto
+
+crawl:
+  concurrency: 12
+  adaptive_concurrency: true
+  max_concurrency: 32
+
+quality:
+  near_dup_threshold: 0.85

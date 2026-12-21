@@ -1,0 +1,21 @@
+# ============================================================
+# CPU-only configuration (spec §12)
+# For runtimes without any GPU (Kaggle CPU tier, Colab CPU, laptops).
+# Never probes for CUDA beyond a single safe detection call.
+# ============================================================
+workdir: workdir-cpu
+dataset_name: cpu-only
+
+accel:
+  mode: cpu            # no GPU path is ever selected
+
+resources:
+  workers: auto        # clamped to detected logical cores
+  memory_budget_gb: auto   # ~75% of currently available RAM (never 25 GB
+                           # unless the machine actually has it)
+  memory_pressure_margin: 0.9
+
+crawl:
+  concurrency: 8
+  adaptive_concurrency: true
+  max_concurrency: 24

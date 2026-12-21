@@ -1,0 +1,41 @@
+# ============================================================
+# Fast-but-safe automatic configuration (spec §12)
+# Adaptive concurrency ON; starts conservative and ramps on
+# measured throughput; hardware detected at runtime (CPU/RAM/GPU).
+# Safe defaults — no extreme fixed worker counts.
+# ============================================================
+workdir: workdir-auto
+dataset_name: auto-fast
+
+network:
+  per_host_rps: 4.0
+  per_host_burst: 8
+  max_retries: 3
+  timeout_seconds: 30
+
+crawl:
+  concurrency: 12            # starting point; tuner adjusts live
+  adaptive_concurrency: true
+  max_concurrency: 32        # hard cap for the tuner (never 500)
+  tuner_window_seconds: 4.0
+  tuner_latency_target: 2.0
+  max_pages_total: 20000
+
+collect:
+  batch_size: 300
+  queue_size: 800
+
+quality:
+  min_relevance: 0.03
+
+export:
+  task_format: auto
+  provenance: separate
+
+accel:
+  mode: auto
+
+resources:
+  workers: auto
+  memory_budget_gb: auto
+  memory_pressure_margin: 0.9
