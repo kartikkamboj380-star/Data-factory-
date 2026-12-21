@@ -11,3 +11,4 @@ workdir-*/
 dist/
 build/
 .env
+!.secrets.baseline

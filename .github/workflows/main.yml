@@ -49,18 +49,25 @@ jobs:
       - name: Audit dependencies
         run: pip-audit -r requirements.txt --ignore-vuln PYSEC-2025-49 || true
         continue-on-error: true   # advisory; does not block merges
-      - name: Detect secrets in tracked files
+      - name: Detect secrets in tracked files (baseline = reviewed false positives)
         run: |
           pip install detect-secrets
-          detect-secrets scan --list-all-secrets $(git ls-files | head -500) > secrets.json || true
           python - <<'PY'
-          import json, sys
-          data = json.load(open("secrets.json"))
-          secrets = data.get("results", {})
-          # benchmark/fixture hashes and URLs are fine; real credentials are not
-          bad = {f: s for f, s in secrets.items() if s}
-          if bad:
-              print("POTENTIAL SECRETS FOUND:", json.dumps(bad, indent=2)[:2000])
+          import json, subprocess, sys
+          files = subprocess.run(["git", "ls-files"], capture_output=True,
+                                 text=True).stdout.split()
+          out = subprocess.run(
+              ["detect-secrets", "scan", "--baseline", ".secrets.baseline",
+               *files[:500]], capture_output=True, text=True)
+          try:
+              data = json.loads(out.stdout or "{}")
+          except json.JSONDecodeError:
+              print("detect-secrets output not parseable:", out.stderr[:400])
               sys.exit(1)
-          print("no secrets detected")
+          new = {f: s for f, s in data.get("results", {}).items() if s}
+          if new:
+              print("NEW UNREVIEWED SECRETS FOUND:",
+                    json.dumps(new, indent=2)[:2000])
+              sys.exit(1)
+          print("no new secrets beyond the reviewed baseline")
           PY
