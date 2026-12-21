@@ -89,6 +89,8 @@ class QualityConfig:
     # empty = legacy policy from export.include_* flags; non-empty = exact
     # label set allowed to export.  PENDING is never accepted (hard rule).
     validate_code_syntax: bool = True   # ast.parse Python code records
+    redact_emails: bool = True          # personal data off by default (§10)
+    safety_filter: bool = True          # harmful-instruction reject (§10)
 
 
 @dataclass

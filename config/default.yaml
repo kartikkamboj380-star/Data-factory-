@@ -52,6 +52,8 @@ quality:
   min_quality_score: 0.0      # composite `overall` floor (0 = disabled)
   accepted_labels: []         # [] = legacy export.include_* policy; PENDING never accepted
   validate_code_syntax: true  # ast.parse Python code records (never executes)
+  redact_emails: true         # PII redaction marker [REDACTED:email]
+  safety_filter: true         # reject harmful-instruction content
 export:
   formats:
   - jsonl

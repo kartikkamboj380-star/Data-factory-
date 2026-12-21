@@ -16,6 +16,7 @@ from ..records import Record
 from ..storage.chunkstore import DedupIndex
 from . import quality_checks as qc
 from .dedup import MinHasher, exact_key
+from .redact import redact
 
 log = logging.getLogger("datafactory.clean")
 
@@ -55,6 +56,16 @@ class CleanPipeline:
             out = CleanResult()
         res = qc.CheckResult()
 
+        # 0) credential / PII redaction BEFORE dedup or any scoring
+        #    (spec §10): visible markers, hits recorded for the audit
+        redacted, hits = redact(rec.text,
+                                redact_emails=self.cfg.redact_emails)
+        if hits:
+            rec.text = redacted
+            rec.checks["redactions"] = hits
+            for h in set(hits):
+                out.add_stat(f"redact:{h}")
+
         # 1) exact duplicate (disk index + in-run cache)
         key = exact_key(rec.text)
         if key in self._seen_exact:
@@ -78,6 +89,8 @@ class CleanPipeline:
         qc.check_content_scores(rec.text, res)
         qc.check_code_syntax(rec.text, res, rec.content_type,
                              enabled=self.cfg.validate_code_syntax)
+        if self.cfg.safety_filter:
+            qc.check_safety(rec.text, res)
         if self.cfg.enable_contradiction_check:
             qc.check_contradiction(rec.text, res)
 

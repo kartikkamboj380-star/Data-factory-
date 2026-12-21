@@ -402,3 +402,29 @@ def check_code_syntax(text: str, res: CheckResult, content_type: str = "",
     if whole is not None and bad and not ok:
         res.fail("code_syntax_error")
     return res
+
+
+# ------------------------------------------------------- safety filtering
+# Narrow, intent-focused patterns (spec §10): educational security content
+# ("what is SQL injection", "how TLS works") must survive; only records
+# that instruct harmful *actions* are rejected.
+SAFETY_RE = re.compile(
+    r"(?i)\b("
+    r"how to hack into (?:a |an |the )?\w+ (?:account|system|network|server)"
+    r"|steal (?:other(?:'s| people'?s)? )?passwords?"
+    r"|(?:build|create|make) (?:a |an |your own )?"
+    r"(?:ransomware|keylogger|stealer|trojan|rootkit|botnet)"
+    r"|use this payload to (?:gain|get) (?:access|entry)"
+    r"|exploit (?:this|the) vulnerability to gain access"
+    r"|password stuffing attack tool"
+    r"|credential harvesting kit"
+    r")\b")
+
+
+def check_safety(text: str, res: CheckResult) -> CheckResult:
+    """Reject harmful-instruction content (spec §10)."""
+    m = SAFETY_RE.search(text)
+    if m:
+        res.fail("unsafe_content")
+        res.meta["safety_hit"] = m.group(1)[:120]
+    return res

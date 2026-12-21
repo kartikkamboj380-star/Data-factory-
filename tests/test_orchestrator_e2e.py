@@ -104,6 +104,15 @@ def test_full_pipeline_local(local_site, tmp_path):
     assert (ver["verified"] + ver.get("likely", 0) + ver["uncertain"]
             + ver.get("rejected", ver.get("invalid", 0))) == ver["total"]
 
+    # performance report (spec §9): measured values present
+    perf = manifest["extra"]["performance"]
+    assert perf["wall_seconds"] > 0
+    assert perf["cpu_seconds"] >= 0
+    assert perf["peak_rss_gb"] > 0
+    assert isinstance(perf["gpu_used"], bool)
+    assert perf["network"].get("requests", 0) > 0
+    assert perf["avg_records_per_sec"] > 0
+
     # phase recorded as done
     st = JobState(w / "job.sqlite")
     assert st.get_phase() == "done"

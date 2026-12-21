@@ -88,6 +88,9 @@ class Orchestrator:
         self.workers = 1
         self.memory_budget_gb = 0.0
         self._clean_lock = asyncio.Lock()
+        self._fetch_stats: dict[str, Any] = {}
+        self._wall_start = 0.0
+        self._cpu_start = 0.0
         load_all_providers()
 
     # ------------------------------------------------------------- helpers
@@ -182,6 +185,8 @@ class Orchestrator:
     # ------------------------------------------------------------ main run
     async def run(self) -> dict[str, Any]:
         self._install_signals()
+        self._wall_start = time.monotonic()
+        self._cpu_start = time.process_time()
         self.monitor.start()
         resume_phase = self.state.get_phase()
         job = self.state.get_job()
@@ -364,6 +369,7 @@ class Orchestrator:
             await asyncio.gather(pressure_task, return_exceptions=True)
             await self._flush_clean_batch(force=True)
             self._close_writers()
+            self._fetch_stats = dict(fetcher.stats)
             await fetcher.close()
 
     async def _pressure_loop(self) -> None:
@@ -785,6 +791,22 @@ class Orchestrator:
         stage_stats_data = stage_stats(self.workdir)
         stage_stats_data["target_bytes"] = self.plan.target_bytes
 
+        # Performance report (spec §9): measured, never invented.
+        wall = max(0.001, time.monotonic() - self._wall_start)
+        performance: dict[str, Any] = {
+            "wall_seconds": round(wall, 2),
+            "cpu_seconds": round(time.process_time() - self._cpu_start, 2),
+            "peak_rss_gb": round(rt.peak_rss_bytes() / rt.GB, 3),
+            "accel": self.accel.report() if self.accel else {},
+            "gpu_used": bool(self.accel and self.accel.gpu_used),
+            "workers": self.workers,
+            "memory_budget_gb": self.memory_budget_gb,
+            "network": dict(self._fetch_stats),
+            "tuner": self.tuner.summary() if self.tuner else None,
+            "avg_records_per_sec": round(n_exported / wall, 3),
+            "monitor": self.monitor.snapshot(),
+        }
+
         # Target accounting uses the PRIMARY format only (formats[0]) so
         # multi-format exports don't double-count the same records.
         primary_fmt = formats[0] if formats else "jsonl"
@@ -819,6 +841,7 @@ class Orchestrator:
                 "skip_reasons": skip_reasons,
                 "rejected_file": rejected_info,
                 "provenance_file": provenance_info,
+                "performance": performance,
             },
         )
         write_manifest(manifest, out_dir)
@@ -847,6 +870,7 @@ class Orchestrator:
             "skip_reasons": skip_reasons,
             "rejected_file": rejected_info,
             "provenance_file": provenance_info,
+            "performance": performance,
         }
         log.info("export complete: %d records, %s (target %s, reached=%s)",
                  n_exported, report["exported_human"],
