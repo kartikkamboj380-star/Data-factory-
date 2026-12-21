@@ -63,7 +63,22 @@ def extract_records_from_raw(item: RawItem, topic: str = "",
         return [rec]
     out: list[Record] = []
     for rec in records:
+        # carry provider metadata (dataset config/split/file/row counts,
+        # package ids, ...) into every record for the audit trail (spec §3/§4)
+        if item.meta:
+            rec.extraction.setdefault("provider_meta", _trim_meta(item.meta))
         out.extend(split_record(rec, max_chunk_chars))
+    return out
+
+
+def _trim_meta(meta: dict[str, Any], max_keys: int = 30,
+               max_len: int = 400) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for i, (k, v) in enumerate(meta.items()):
+        if i >= max_keys:
+            break
+        out[str(k)[:100]] = v if isinstance(v, (int, float, bool)) \
+            else str(v)[:max_len]
     return out
 
 
@@ -109,12 +124,17 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
 
     # ------------------------------------------------------------- JSON
     if "json" in ctype or body.lstrip()[:1] in (b"{", b"["):
+        payload = None
         try:
             payload = json.loads(body.decode("utf-8", "replace"))
         except json.JSONDecodeError:
-            return []
-        if isinstance(payload, dict) and (looks_like_pypi(payload)
-                                          or looks_like_npm(payload)):
+            if "json" in ctype:
+                return []          # declared JSON that is broken
+            # plain text that merely starts with a brace -> fall through
+        if payload is None:
+            pass                  # handle as HTML / plain text below
+        elif isinstance(payload, dict) and (looks_like_pypi(payload)
+                                            or looks_like_npm(payload)):
             fields = (pypi_json_to_fields(payload) if looks_like_pypi(payload)
                       else npm_json_to_fields(payload))
             if not fields.get("body"):
@@ -132,8 +152,8 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
             if len(rec.text) < 80:
                 return []
             return [rec]
-        # generic JSON: try common shapes
-        if isinstance(payload, dict):
+        elif isinstance(payload, dict):
+            # generic JSON: try common shapes
             text = (payload.get("text") or payload.get("content")
                     or payload.get("body") or payload.get("readme") or "")
             if isinstance(text, str) and len(text) > 100:
@@ -146,7 +166,9 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
                 rec.extracted_at = now_iso()
                 rec.extraction = {"extractor": "json-fields"}
                 return [rec.finalize()]
-        return []
+            return []
+        elif payload is not None:
+            return []              # real JSON without a usable shape
 
     # ------------------------------------------------------------- HTML
     if "html" in ctype or body.lstrip()[:1] == b"<":
@@ -185,8 +207,13 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
         return []
     rec = _base_record(item)
     rec.text = text.strip()
-    rec.content_type = "markdown" if ctype in ("text/markdown", "text/x-markdown") \
-        or text.lstrip().startswith(("#", "```")) else "text"
+    if item.content_type == "qa":
+        # structured Q/A row (e.g. Hugging Face dataset row, spec §3/§6)
+        rec.content_type = "qa"
+    else:
+        rec.content_type = "markdown" if ctype in ("text/markdown",
+                                                   "text/x-markdown") \
+            or text.lstrip().startswith(("#", "```")) else "text"
     rec.topic = topic
     rec.extracted_at = now_iso()
     rec.extraction = {"extractor": "plaintext",

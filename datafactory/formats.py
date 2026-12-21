@@ -93,7 +93,9 @@ def convert_task_record(rec: Record,
     rid = rec.id
     topic = rec.topic or ""
     if fmt == "qa":
-        question = str(rec.extraction.get("question") or rec.title or "")
+        meta = rec.extraction.get("provider_meta") or {}
+        question = str(rec.extraction.get("question") or meta.get("question")
+                       or rec.title or "")
         # Only a genuine question signal may become a QA pair (spec §6).
         if "?" not in question:
             fmt = "docs"
@@ -194,6 +196,9 @@ def provenance_view(rec: Record) -> dict[str, Any]:
         "verdict": rec.verdict,
         "verdict_reasons": list(rec.verdict_reasons),
         "quality_scores": dict(rec.quality_scores),
+        # provider-level detail (HF dataset/config/file/row counts, package
+        # ids, ...) — trimmed copy kept for audits (spec §3, §4)
+        "provider_meta": dict(rec.extraction.get("provider_meta") or {}),
     }
 
 
