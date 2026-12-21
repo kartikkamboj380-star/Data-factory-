@@ -372,6 +372,41 @@ The model only touches the *plan* through implemented tools — crawling,
 cleaning, storage and verification are ordinary code. An LLM is never the sole
 correctness gate for records.
 
+## Kaggle / Colab usage
+
+Works CPU-only out of the box; on GPU machines the same commands auto-detect
+the hardware (`datafactory doctor` reports what it found, honestly).
+
+```bash
+# 1. install (Colab: prepend !, e.g. !git clone ...; Kaggle: same in a cell)
+git clone <repo-url> Data-factory- && cd Data-factory-
+pip install -r requirements.txt && pip install -e .
+
+# 2. pre-check resources and dry-run the plan (no collection)
+datafactory doctor
+datafactory plan --topic "Python programming" --target-size 500MB
+
+# 3. collect to the ephemeral disk first (VMs: /tmp is local and fast)
+datafactory create --topic "Python programming" --target-size 500MB \
+    --output /tmp/ds-run --quality balanced
+
+# 4. copy the deliverables to the persistent volume before the VM dies
+cp -r /tmp/ds-run/export /content/output/        # Colab
+cp -r /tmp/ds-run/export /kaggle/working/        # Kaggle
+
+# 5. verify the artifact before uploading
+datafactory validate --input /kaggle/working/python-programming/data-00000.jsonl --strict
+```
+
+Notes:
+* the disk/memory pre-check runs **before** collection (the run aborts with a
+  clear error when free disk < 3× target — no partial disk-fill);
+* pause any run with **Ctrl+C** (it checkpoints) and resume with
+  `datafactory resume --workdir /tmp/ds-run`;
+* gated Hugging Face datasets need `HF_TOKEN` (Colab secrets /
+  Kaggle secrets are respected via the environment variable);
+* on Kaggle, turn the internet switch **on** and respect the site's ToS.
+
 ## Compliance & ethics
 
 - Honors `robots.txt` (on by default), per-host rate limits and crawl delays
