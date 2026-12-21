@@ -69,7 +69,9 @@ def _difficulty(rec: Record) -> str:
 
 
 def _code_language(rec: Record) -> str:
-    lang = str(rec.extraction.get("language") or rec.language or "").lower()
+    meta = rec.extraction.get("provider_meta") or {}
+    lang = str(rec.extraction.get("language") or meta.get("language")
+               or rec.language or "").lower()
     if lang:
         return lang
     if rec.source_provider == "pypi":

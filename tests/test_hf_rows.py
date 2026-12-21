@@ -241,15 +241,6 @@ def test_rows_can_be_disabled(hf_server):
 
 # ------------------------------------------- row -> record -> task format
 def test_row_item_extracts_to_qa_record():
-    row_item = None
-    provider = HuggingFaceProvider()
-    ctx = _ctx("http://127.0.0.1:1")   # unreachable; we build item manually
-
-    async def grab():
-        async for item in provider.discover(ctx):
-            return item
-        return None
-
     # construct a row item directly (same shape the provider emits)
     from datafactory.discovery.base import RawItem
     text, question, title = row_to_text(
@@ -280,4 +271,3 @@ def test_row_item_extracts_to_qa_record():
     assert "?" in task["question"]
     assert task["evidence_status"] in ("verified", "likely", "uncertain")
     assert validate_task_record(task, fmt) == []
-    del ctx, grab

@@ -207,9 +207,9 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
         return []
     rec = _base_record(item)
     rec.text = text.strip()
-    if item.content_type == "qa":
-        # structured Q/A row (e.g. Hugging Face dataset row, spec §3/§6)
-        rec.content_type = "qa"
+    if item.content_type in ("qa", "code"):
+        # structured row (HF dataset row) or a raw source file (spec §3/§6)
+        rec.content_type = item.content_type
     else:
         rec.content_type = "markdown" if ctype in ("text/markdown",
                                                    "text/x-markdown") \
