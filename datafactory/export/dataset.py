@@ -102,7 +102,7 @@ def _select(records: Iterable[Record], judge: _Judge, primary: ShardWriter,
         if view is None:
             continue
         curated = rec.source_provider == "reference"
-        group = rec.source_url if curated else group_key(rec)
+        group = group_key(rec)       # curated: one group per document
         candidates.append((per_group[group], position,
                            primary.size_of(rec, view), curated))
         per_group[group] += 1

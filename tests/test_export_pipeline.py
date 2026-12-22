@@ -151,6 +151,12 @@ def test_splits_group_projects_and_are_deterministic(tmp_path):
     package = _rec(2, source_id="my-tool",
                    source_url="https://pypi.org/pypi/my-tool/json")
     assert group_key(repo) == group_key(package)
+    # curated references are split per document, not per repository
+    pages = [_rec(i, repo="python/cpython", source_provider="reference",
+                  source_url=f"https://github.com/python/cpython/{doc}")
+             for i, doc in enumerate(("a.rst", "a.rst", "b.rst"))]
+    keys = [group_key(r) for r in pages]
+    assert keys[0] == keys[1] != keys[2]
 
     def configure(cfg):
         cfg.export.split_ratios = [0.5, 0.25, 0.25]
