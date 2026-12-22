@@ -295,3 +295,14 @@ def test_roles_at_line_start_and_bibtex_blocks():
         "Cite it as::\n\n   @article{key,\n     author = {A. Author},\n   }\n")
     assert "`global` are module names" in out and "- :" not in out
     assert "```bibtex" in out and "```python" not in out
+
+
+def test_option_and_repeated_signature_directives():
+    out = rst_to_markdown(
+        "The following options are understood:\n\n.. option:: -n N\n\n"
+        "   How many times to execute the statement.\n\n"
+        ".. function:: shake_128(data)\n.. function:: shake_256(data)\n\n"
+        "These provide variable length digests.\n")
+    assert "`-n N`" in out and "How many times" in out
+    assert "`shake_128(data)`" in out and "`shake_256(data)`" in out
+    assert ".. function" not in out

@@ -193,7 +193,10 @@ _CONTAINER_DIRECTIVES = frozenset({
 # object descriptions: the argument is a signature, the body documents it
 _OBJECT_DIRECTIVES = frozenset({
     "function", "class", "method", "data", "attribute", "exception",
-    "staticmethod", "classmethod", "describe", "opcode"})
+    "staticmethod", "classmethod", "describe", "opcode", "decorator",
+    "decoratormethod", "coroutinefunction", "coroutinemethod",
+    "abstractmethod", "awaitablefunction", "awaitablemethod", "option",
+    "cmdoption", "envvar", "confval", "type", "pdbcommand"})
 
 
 def _indent_of(line: str) -> int:
@@ -408,7 +411,7 @@ def _signatures(first: str, lines: list[str], i: int) -> tuple[list[str], int]:
     following lines, joining ``\\`` continuations), and the next index."""
     found = [first] if first else []
     while (i < len(lines) and lines[i].strip()
-           and not lines[i].strip().startswith(":")):
+           and not lines[i].strip().startswith((":", ".. "))):
         extra = lines[i].strip()
         if found and found[-1].endswith("\\"):
             found[-1] = f"{found[-1][:-1].rstrip()} {extra}"
