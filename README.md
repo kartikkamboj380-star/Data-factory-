@@ -63,7 +63,7 @@ correct, and nothing is padded to hit a quota.
 | **License hygiene** | SPDX normalization (exact ids, name forms, compound expressions, license-text fingerprints), family classification (permissive/copyleft/non-commercial/unknown), strict quarantine for unknown licenses, license report per export. |
 | **Secrets safety** | API keys/tokens/private keys found in content are redacted before export and flagged; `.env.example` documents every variable as a placeholder. |
 | **Storage** | retention policy deletes raw/intermediate stages after a successful export (`--keep-raw` / `--keep-intermediate` to override), content-addressed cache with hard budget + LRU eviction, `cleanup` command, disk-headroom guard before a run starts. |
-| **New CLI** | `inspect` (recount export files, schema-validate, storage by stage), `validate --input x.jsonl --strict`, `cleanup`, `benchmark --profile {standard,fast,strict}`, plus `--quality`, `--language hi,en`, `--region IN`, `--adapter chat|instruction_io` on `run`. |
+| **New CLI** | `inspect` (recount export files, schema-validate, storage by stage), `validate --input x.jsonl --strict`, `cleanup`, `benchmark --profile {standard,fast,strict}` and `benchmark --gold` (evaluation calibration), plus `--quality`, `--language hi,en`, `--region IN`, `--adapter chat|instruction_io` on `run`. |
 | **New provider** | `local` — offline collection from user-provided files/directories (include/exclude globs, size caps). |
 
 ---
