@@ -3,8 +3,11 @@
 import pytest
 
 from datafactory.extract.chunking import is_boilerplate_path, split_sections
-from datafactory.extract.structuring import (is_program_code, shows_code,
-                                             structure_records)
+from datafactory.extract.structuring import (
+    is_program_code,
+    shows_code,
+    structure_records,
+)
 from datafactory.records import Record
 
 
@@ -169,10 +172,10 @@ def test_section_numbers_are_not_part_of_headings():
 
 
 @pytest.mark.parametrize("second, records", [
-    ("greet('Ada', punctuation='?')\ngreet('Grace', punctuation='!')\n"
-     "greet('Barbara Liskov')", 1),
-    ("total = sum(range(10))\nquotient, rest = divmod(total, 7)\n"
-     "print(total, quotient, rest)", 2),
+    (("greet('Ada', punctuation='?')\ngreet('Grace', punctuation='!')\n"
+     "greet('Barbara Liskov')"), 1),
+    (("total = sum(range(10))\nquotient, rest = divmod(total, 7)\n"
+     "print(total, quotient, rest)"), 2),
 ])
 def test_examples_that_need_an_earlier_definition_stay_together(second,
                                                                 records):
@@ -292,3 +295,130 @@ Report the accuracy and then every item that was classified wrongly:
     out = structure_records(_doc(text), teaching=True,
                             example_language="python")
     assert len(out) == kept
+
+
+def test_headings_keep_identifiers():
+    [section] = [s for s in split_sections(
+        "## ``__main__``, `os.path` and *args with __init__\n\ntext\n")
+        if s.heading]
+    assert section.heading == "__main__, os.path and *args with __init__"
+
+
+def test_contrast_pairs_with_explanations_stay_together():
+    text = """## Use the same vocabulary
+
+**Bad:**
+Here we use three different names for the same thing:
+
+```python
+def get_user_info(): pass
+def get_client_data(): pass
+def get_customer_record(): pass
+```
+
+**Good**:
+Name the same thing the same way everywhere in the code:
+
+```python
+def get_user_info(): pass
+def get_user_data(): pass
+def get_user_record(): pass
+```
+"""
+    [rec] = structure_records(_doc(text, "reference"), teaching=True,
+                              example_language="python")
+    assert rec.record_type == "docs_chunk"
+    assert "get_client_data" in rec.text and "get_user_data" in rec.text
+
+
+MANUAL = """# Parsing arguments
+
+This chapter covers parsing.
+
+## The parser
+
+The `ArgumentParser` class holds the rules for turning command line words
+into Python objects, one rule per argument that was added to it.
+
+## What is the usage message?
+
+See "Usage and help" for a description of the message that is printed.
+
+## Help
+
+Is the text printed by the parser when `-h` is given? It lists every
+argument with its help string, then exits with status zero.
+
+**Footnotes**
+"""
+
+
+def test_reference_manual_topics_name_the_page_then_the_section():
+    [rec] = structure_records(_doc(MANUAL, "reference"), teaching=True)
+    assert (rec.record_type, rec.topic, rec.subtopic, rec.title) == (
+        "docs_chunk", "Parsing arguments", "The parser", "The parser")
+    # a cross-reference alone is not an answer; orphaned labels go
+    assert "Footnotes" not in rec.text
+
+
+def test_an_intro_blurb_beside_code_sections_is_dropped():
+    text = ("# Class basics\n\nThis section helps you start annotating your "
+            "classes and the attributes they define.\n\n## Attributes\n\n"
+            "Annotate instance attributes in the class body:\n\n```python\n"
+            "class Point:\n    x: int\n    y: int\n\n    def origin(self) -> bool:"
+            "\n        return self.x == 0 and self.y == 0\n```\n\n"
+            "## Methods\n\nMethods are annotated like functions:\n\n"
+            "```python\nclass Greeter:\n    def greet(self, name: str) -> str:"
+            "\n        return 'hi ' + name\n```\n")
+    records = structure_records(_doc(text, "reference"), teaching=True)
+    assert [(r.record_type, r.topic, r.subtopic) for r in records] == [
+        ("coding_qa", "Class basics", "Attributes"),
+        ("coding_qa", "Class basics", "Methods")]
+
+
+def test_readme_topics_come_from_sections_not_the_project():
+    records = structure_records(_doc(MANUAL, "github"), teaching=False)
+    assert {r.topic for r in records} <= {"Parsing arguments", "The parser",
+                                          "Help"}
+
+
+def test_single_section_documents_get_a_content_topic():
+    text = ("# Shallow and deep copies\n\nAssignment binds names to objects; "
+            "it copies nothing. Use `copy.copy` for a shallow copy and "
+            "`copy.deepcopy` to copy nested objects as well.")
+    rec = _doc(text, "reference")
+    rec.topic = "Python programming beginner to advanced"
+    [out] = structure_records(rec, teaching=True)
+    assert out.topic == out.subtopic == "Shallow and deep copies"
+
+
+def test_readme_citation_requests_and_project_meta_are_dropped():
+    text = """# Resampling
+
+## Over-sampling
+
+Random over-sampling duplicates rows of the minority class:
+
+```python
+def oversample(rows, label, random):
+    minority = [r for r in rows if r.label == label]
+    return rows + random.choices(minority, k=len(rows) - 2 * len(minority))
+```
+
+If you use this library in a scientific publication, please cite our paper:
+
+```python
+@article{lemaitre2017,
+  author = {Lemaitre, G.}, title = {Imbalanced-learn},
+}
+```
+
+## Development
+
+The development of this project follows the guide of the wider community,
+so please refer to their development guide before sending changes.
+"""
+    records = structure_records(_doc(text), teaching=True,
+                                example_language="python")
+    assert [r.record_type for r in records] == ["coding_qa"]
+    assert not any("@article" in r.text or "cite" in r.text for r in records)

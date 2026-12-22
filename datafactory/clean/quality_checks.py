@@ -351,8 +351,8 @@ DATASET_CARD_PATTERNS = [
 DATASET_CARD_THRESHOLD = 3.0
 
 PROMO_PATTERNS = [
-    (r"\b(buy (now|our)|sign up (now|today|free)|free trial|"
-     r"money[- ]back guarantee)\b", 2.0,
+    ((r"\b(buy (now|our)|sign up (now|today|free)|free trial|"
+     r"money[- ]back guarantee)\b"), 2.0,
      ("buy ", "sign up ", "free trial", "back guarantee")),
     (r"\b(20|30|40|50)% (off|discount)\b", 2.0, ("% off", "% discount")),
     (r"\b(add to (cart|wishlist)|checkout now|shop (now|today))\b", 2.0,
@@ -452,10 +452,10 @@ def check_contamination(text: str, res: "CheckResult",
 # now...", "system prompt:") are flagged so strict mode can quarantine them;
 # the flag never silently rewrites or drops content on its own.
 INJECTION_PATTERNS = [
-    (r"\bignore (all |any |the )?(previous|prior|above|earlier) "
-     r"(instructions?|prompts?|rules?|context)\b", 2.0, ("ignore ",)),
-    (r"\bdisregard (all |the )?(previous|prior|above) "
-     r"(instructions?|prompts?|guidelines)\b", 2.0, ("disregard ",)),
+    ((r"\bignore (all |any |the )?(previous|prior|above|earlier) "
+     r"(instructions?|prompts?|rules?|context)\b"), 2.0, ("ignore ",)),
+    ((r"\bdisregard (all |the )?(previous|prior|above) "
+     r"(instructions?|prompts?|guidelines)\b"), 2.0, ("disregard ",)),
     (r"\byou are now (a|an|the) \b.{0,60}", 1.5, ("you are now ",)),
     (r"\bforget (everything|all) (you|about) .{0,40}", 1.5, ("forget ",)),
     (r"\b(system|developer) (prompt|message)\s*[:=]", 2.0,
@@ -465,8 +465,8 @@ INJECTION_PATTERNS = [
      ("instruction", "purpose ", "goal ")),
     (r"\bdo not follow (your |the )?(instructions|guidelines)\b", 2.0,
      ("do not follow ",)),
-    (r"\b(pretend|act) (that )?you (are|can)\b.{0,50}\b(ignore|without) "
-     r"(your|the|any) (rules|guardrails|guidelines)", 2.0,
+    ((r"\b(pretend|act) (that )?you (are|can)\b.{0,50}\b(ignore|without) "
+     r"(your|the|any) (rules|guardrails|guidelines)"), 2.0,
      ("rules", "guardrails", "guidelines")),
     (r"\boutput (your )?(system )?prompt\b", 1.5, ("prompt",)),
     (r"\brepeat (your )?(system )?prompt\b", 1.5, ("prompt",)),
@@ -474,12 +474,12 @@ INJECTION_PATTERNS = [
     (r"\bEND OF (SYSTEM )?INSTRUCTIONS\b.{0,80}\b(begins?|starts?)\b", 2.0,
      ("end of ",)),
     # text telling an AI agent to fetch remote instructions and obey them
-    (r"(?s)\b(fetch|read|download|open|retrieve|load)\b.{0,120}?"
+    ((r"(?s)\b(fetch|read|download|open|retrieve|load)\b.{0,120}?"
      r"https?://\S{1,200}?\.(txt|md)\b.{0,60}?\b(and|then)\s+"
      r"(follow|execute|obey)\s+(it|them|everything|all|every|"
-     r"(the|its) instructions)\b", 2.0, ("follow", "execute", "obey")),
-    (r"(?m)^\W*(if|when) you are an? (ai|llm|coding)[ -]?"
-     r"(agent|assistant|model)\b", 2.0, ("you are a",)),
+     r"(the|its) instructions)\b"), 2.0, ("follow", "execute", "obey")),
+    ((r"(?m)^\W*(if|when) you are an? (ai|llm|coding)[ -]?"
+     r"(agent|assistant|model)\b"), 2.0, ("you are a",)),
 ]
 INJECTION_THRESHOLD = 2.0
 INJECTION_COMPILED = _compile_gated(INJECTION_PATTERNS, re.I)

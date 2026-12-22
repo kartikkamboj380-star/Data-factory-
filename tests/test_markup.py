@@ -10,8 +10,7 @@ from datafactory.discovery.base import RawItem
 from datafactory.extract import extract_records_from_raw
 from datafactory.extract.chunking import Block, split_blocks
 from datafactory.extract.html_extract import extract_main_content
-from datafactory.extract.markup import (clean_markdown, rst_labels,
-                                        rst_to_markdown)
+from datafactory.extract.markup import clean_markdown, rst_labels, rst_to_markdown
 from datafactory.quality.content_analysis import trim_incomplete
 
 CODE = ("def total(items):\n"
@@ -274,3 +273,17 @@ def test_splits_keep_signatures_and_table_headers():
     assert all(p.startswith("| Key | Value |\n| --- | --- |\n| key ")
                for p in parts)
     assert sum(p.count("| key ") for p in parts) == 60
+
+
+def test_references_never_eat_identifier_underscores():
+    out = rst_to_markdown(
+        "``Ten`` is a descriptor whose ``__get__`` returns the object's "
+        "``__annotations__``; see `PEP 8`_ and `the docs`__.\n")
+    assert "`Ten` is a descriptor whose `__get__` returns" in out
+    assert "`__annotations__`; see PEP 8 and the docs." in out
+
+
+def test_back_to_top_links_are_removed():
+    out = clean_markdown("Text.\n\n**[⬆ back to top](#table-of-contents)**\n"
+                         "\nPlace the list back to top up the stack.\n")
+    assert "⬆" not in out and "Place the list back to top up" in out

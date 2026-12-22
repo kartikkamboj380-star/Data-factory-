@@ -62,6 +62,10 @@ _VERSION_HEADING_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}\)?$|^v\d+\.\d+(?:\.\d+)*$", re.I)
 # "2.2.1 Definition", "3. Loops": section numbers are not part of the title
 _SECTION_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)+\.?|\d+\.)\s+")
+_HEADING_CODE_RE = re.compile(r"(`+[^`]*`+)")
+# *bold* or _italic_ words; not the underscores inside identifiers
+_EMPHASIS_RE = re.compile(
+    r"(?<![\w*])(\*{1,3}|_{1,2}(?![_\w]*__\b))(?=\S)(.+?)(?<=\S)\1(?![\w*])")
 # a paragraph of inline code only: an API signature, described by what follows
 _SIGNATURE_RE = re.compile(r"(?:^[ \t]*`[^`\n]+`[ \t]*(?:\n|$))+\Z")
 _TABLE_HEAD_RE = re.compile(r"^\|.*\|\n\|(?: ?:?---:? ?\|)+\n")
@@ -95,10 +99,14 @@ class Section:
 
 
 def _plain_heading(title: str) -> str:
+    """A heading without markup; identifiers such as ``__init__`` stay."""
     title = re.sub(r"<[^>]+>", "", title)
     title = re.sub(r"!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", title)
-    title = re.sub(r"[*_`]{1,3}", "", title).strip()
-    return _SECTION_NUMBER_RE.sub("", title)
+    title = "".join(
+        part.strip("`") if part.startswith("`")
+        else _EMPHASIS_RE.sub(r"\2", part)
+        for part in _HEADING_CODE_RE.split(title))
+    return _SECTION_NUMBER_RE.sub("", title.strip())
 
 
 def split_sections(text: str) -> list[Section]:

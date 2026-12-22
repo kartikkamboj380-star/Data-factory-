@@ -77,8 +77,16 @@ def _pre_to_fence(m: re.Match[str]) -> str:
     return f"\n```{lang.group(1).lower() if lang else ''}\n{body}\n```\n"
 
 
+# navigation lines such as "**[⬆ back to top](#contents)**"
+_BACK_TO_TOP_RE = re.compile(
+    r"^[ \t>*_]*(?:\[[^\]\n]*\bback to (?:the )?top\b[^\]\n]*\]\([^)\n]*\)"
+    r"|(?:⬆️?|↑)?[ \t]*back to (?:the )?top)[ \t*_]*$\n?", re.I | re.M)
+
+
 def _clean_prose(prose: str) -> str:
     prose = _COMMENT_RE.sub("", prose)
+    if "top" in prose or "Top" in prose or "TOP" in prose:
+        prose = _BACK_TO_TOP_RE.sub("", prose)
     prose = _HEADING_ID_RE.sub(r"\1", prose)
     if "{:" in prose:
         prose = _KRAMDOWN_RE.sub("", prose)
@@ -139,7 +147,8 @@ _RST_LABEL_RE = re.compile(r"^\.\.\s+_([^:`]+):\s*$")
 _RST_ROLE_RE = re.compile(r":([\w:+-]+):`([^`]+)`")
 _RST_LINK_RE = re.compile(r"`([^`<]+?)\s*<([^>`]+)>`__?")
 _RST_LITERAL_RE = re.compile(r"``(.+?)``", re.S)
-_RST_REF_RE = re.compile(r"`([^`\n]+)`__?")
+# a trailing "_" never starts an identifier: "`x`s __get__" is not a reference
+_RST_REF_RE = re.compile(r"`([^`\n]+)`__?(?![\w`])")
 # numbered references read as "[1]"; auto-numbered and symbol ones are dropped
 _RST_FOOTNOTE_REF_RE = re.compile(r"(\s*)\[(#[\w-]*|\d+|\*)\]_")
 _RST_SIMPLE_BORDER_RE = re.compile(r"^=+(?:[ \t]+=+)+[ \t]*$")
@@ -490,7 +499,8 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
                 out += ["", *(f"`{prefix}{s}`" for s in signatures), "",
                         *body, ""]
             elif name == "rubric":
-                out += ["", f"**{arg}**", ""]
+                if arg.lower() not in ("footnotes", "citations"):
+                    out += ["", f"**{arg}**", ""]   # footnotes are dropped
             elif name in _CONTAINER_DIRECTIVES:
                 out += ["", *body, ""]
             continue                # anything else is dropped with its body

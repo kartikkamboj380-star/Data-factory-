@@ -24,7 +24,6 @@ from .quarantine import ReasonReport
 from .splits import group_key, split_for
 from .writers import ShardWriter, _public_fields
 
-
 # share of the byte budget offered to curated reference records first
 CURATED_SHARE = 0.6
 

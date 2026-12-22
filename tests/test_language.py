@@ -19,40 +19,40 @@ from datafactory.quality.language import detect_language
 from datafactory.storage.chunkstore import DedupIndex
 
 SAMPLES = [
-    ("en", "A list comprehension builds a new list from an existing one. It "
-           "is often easier to read than a loop with an append call."),
-    ("en", "You can use the with statement to make sure that a file is "
-           "closed when you are done with it."),
+    ("en", ("A list comprehension builds a new list from an existing one. It "
+           "is often easier to read than a loop with an append call.")),
+    ("en", ("You can use the with statement to make sure that a file is "
+           "closed when you are done with it.")),
     ("en", "How do I reverse a list without changing the original one?"),
     ("hi", "पायथन में सूची एक क्रमबद्ध संग्रह है। आप इसमें नए तत्व जोड़ सकते हैं।"),
-    ("hi", "इस ट्यूटोरियल में हम Python के list और dictionary का उपयोग करना "
-           "सीखेंगे।"),
-    ("hi", "फ़ाइल को पढ़ने के लिए open फ़ंक्शन का प्रयोग करें और बाद में उसे बंद "
-           "करें।"),
-    ("bn", "পাইথনে তালিকা একটি ক্রমানুসারে সাজানো সংগ্রহ। আপনি এতে নতুন উপাদান "
-           "যোগ করতে পারেন।"),
+    ("hi", ("इस ट्यूटोरियल में हम Python के list और dictionary का उपयोग करना "
+           "सीखेंगे।")),
+    ("hi", ("फ़ाइल को पढ़ने के लिए open फ़ंक्शन का प्रयोग करें और बाद में उसे बंद "
+           "करें।")),
+    ("bn", ("পাইথনে তালিকা একটি ক্রমানুসারে সাজানো সংগ্রহ। আপনি এতে নতুন উপাদান "
+           "যোগ করতে পারেন।")),
     ("bn", "এই পাঠে আমরা ফাংশন কীভাবে লিখতে হয় তা শিখব।"),
-    ("es", "Una lista es una colección ordenada de elementos que se puede "
-           "modificar después de crearla."),
-    ("es", "En este tutorial vamos a aprender cómo leer un archivo y contar "
-           "las palabras que contiene."),
-    ("es", "¿Cómo puedo ordenar un diccionario por sus valores sin usar una "
-           "biblioteca externa?"),
+    ("es", ("Una lista es una colección ordenada de elementos que se puede "
+           "modificar después de crearla.")),
+    ("es", ("En este tutorial vamos a aprender cómo leer un archivo y contar "
+           "las palabras que contiene.")),
+    ("es", ("¿Cómo puedo ordenar un diccionario por sus valores sin usar una "
+           "biblioteca externa?")),
     ("ja", "リストは順序を持つコレクションです。要素を追加したり削除したりできます。"),
     ("ja", "このチュートリアルではPythonの関数の書き方を学びます。"),
     ("ko", "리스트는 순서가 있는 컬렉션이며 요소를 추가하거나 삭제할 수 있습니다."),
     ("ko", "이 튜토리얼에서는 파이썬 함수를 작성하는 방법을 배웁니다."),
     ("zh", "列表是一个有序的集合，可以随时添加和删除其中的元素。"),
-    ("fr", "Une liste est une collection ordonnée que vous pouvez modifier "
-           "après sa création dans le programme."),
-    ("de", "Eine Liste ist eine geordnete Sammlung, die nach der Erstellung "
-           "noch geändert werden kann."),
-    ("pt", "Uma lista é uma coleção ordenada que você pode modificar depois "
-           "de criar no seu programa."),
-    ("it", "Una lista è una raccolta ordinata che si può modificare anche "
-           "dopo la sua creazione nel programma."),
-    ("ru", "Список это упорядоченная коллекция, которую можно изменять после "
-           "создания."),
+    ("fr", ("Une liste est une collection ordonnée que vous pouvez modifier "
+           "après sa création dans le programme.")),
+    ("de", ("Eine Liste ist eine geordnete Sammlung, die nach der Erstellung "
+           "noch geändert werden kann.")),
+    ("pt", ("Uma lista é uma coleção ordenada que você pode modificar depois "
+           "de criar no seu programa.")),
+    ("it", ("Una lista è una raccolta ordinata che si può modificare anche "
+           "dopo la sua creazione nel programma.")),
+    ("ru", ("Список это упорядоченная коллекция, которую можно изменять после "
+           "создания.")),
     ("ar", "القائمة هي مجموعة مرتبة من العناصر التي يمكن تعديلها في أي وقت."),
     ("ur", "فہرست ایک ترتیب وار مجموعہ ہے جس میں آپ نئے عناصر شامل کر سکتے ہیں۔"),
     ("fa", "فهرست یک مجموعه مرتب است که می‌توان آن را پس از ساخت تغییر داد."),

@@ -21,7 +21,7 @@ import logging
 import posixpath
 import re
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, ClassVar
 
 from ...extract.markup import rst_labels
 from ..base import DiscoveryContext, RawItem, SourceProvider, register_provider
@@ -44,7 +44,7 @@ class ReferenceProvider(SourceProvider):
     name = "reference"
     description = ("curated, license-checked tutorials and guides for the "
                    "topic (e.g. the official Python tutorial and HOWTOs)")
-    tags = {"api", "docs", "reference"}
+    tags: ClassVar[set[str]] = {"api", "docs", "reference"}
     extended = False
 
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[RawItem]:

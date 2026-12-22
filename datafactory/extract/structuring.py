@@ -41,7 +41,6 @@ from .chunking import (CHUNK_MAX_CHARS, CHUNK_MIN_CHARS, Block, Section,
 
 log = logging.getLogger("datafactory.structure")
 
-HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
 QA_LITERAL_RE = re.compile(
     r"^(?:Q[:.)]\s*(.+?)\s*$)\n+\s*(?:A[:.)]\s*(.+?)\s*$)",
     re.I | re.S | re.M)
@@ -60,6 +59,9 @@ _CONTEXT_SOURCES = CURATED_PROVIDERS | {"local"}
 _SETUP_HEADING_RE = re.compile(
     r"\b(install(ation|ing|s)?|requirements?|dependenc(y|ies)|prerequisites|"
     r"set ?up|setting up)\b|^\W*environments?\W*$", re.I)
+_PROJECT_HEADING_RE = re.compile(
+    r"\W*(development|developer guide|endorsement\b.*|road ?map|funding|"
+    r"project status|maintainers?)\W*$", re.I)
 _SELF_DESCRIPTION_RE = re.compile(
     r"\bthis (project|repo(sitory)?|package|library|module|tool|software|"
     r"collection|book|code)\b|\bsource code (for|of)\b|\bwelcome to\b|"
@@ -82,10 +84,11 @@ MAX_OUTPUT_CHARS = 2000
 _PYTHON2_RE = re.compile(
     r"^[ \t]*(?:>>> )?print[ \t]+(?![(=.\[,)])(?:>>|[\w\"'%-])"
     r"|^[ \t]*except[ \t]+[\w.]+[ \t]*,[ \t]*\w+[ \t]*:", re.M)
-# short labels that set two code blocks against each other
+# labels that set two code blocks against each other, heading a paragraph
 _CONTRAST_RE = re.compile(
     r"^[\W_]*(bad|good|wrong|right|correct|incorrect|don'?t|do|yes|no|avoid|"
-    r"prefer|better|worse)\b[^\n]{0,40}$", re.I)
+    r"prefer|(even )?better|worse)\b([^\w\n]*$|[^\n]{0,40}:[*_ ]*$|[*_ ]{0,3}:)",
+    re.I | re.M)
 # fence tags naming a topic language (for other languages: the name itself)
 FENCE_TAGS = {
     "python": ("python", "py", "pycon", "python3", "py3", "ipython"),
@@ -107,8 +110,9 @@ def derive_topic_label(rec: Record, max_len: int = 80) -> str:
     """
     from ..quality.content_analysis import GENERIC_HEADINGS
     candidates: list[str] = []
-    # headings inside the text are the most specific signal
-    headings = [m.group(2).strip() for m in HEADING_RE.finditer(rec.text or "")]
+    # headings inside the text are the most specific signal (not the "#"
+    # comments of code blocks)
+    headings = [s.heading for s in split_sections(rec.text or "") if s.heading]
     specific = [h for h in headings if h.lower() not in GENERIC_HEADINGS]
     candidates.extend(h for h in specific if 4 <= len(h) <= max_len)
     generic = [h for h in headings if h.lower() in GENERIC_HEADINGS]
@@ -163,8 +167,8 @@ def _clean_instruction(text: str) -> str:
     if not text:
         return ""
     # drop list markers / bold chrome
-    text = re.sub(r"^[-*•\d.)\s]+", "", text).strip()
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"^[-*•\d.)\s]+", "", text).strip()
     return text[:MAX_INSTRUCTION_CHARS].strip()
 
 
@@ -315,21 +319,38 @@ def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
     return examples
 
 
-def _labels(path: tuple[str, ...], base_topic: str) -> tuple[str, str]:
-    """(topic, subtopic) from the heading path, skipping generic headings."""
+def _document_title(rec: Record, sections: list[Section]) -> str:
+    """The single top-level title of a reference-manual page ("" otherwise)."""
+    if rec.source_provider not in CURATED_PROVIDERS:
+        return ""            # a README's title is usually the project name
+    titles = [s.heading for s in sections if s.level == 1 and s.heading]
+    if len(titles) != 1 or titles[0].lower() in _generic_headings():
+        return ""
+    name = (rec.source_id or "").rsplit("/", 1)[-1]
+    if re.sub(r"\W|_", "", titles[0]).lower() == re.sub(r"\W|_", "", name).lower():
+        return ""
+    return titles[0]
+
+
+def _labels(path: tuple[str, ...], base_topic: str,
+            document: str = "") -> tuple[str, str]:
+    """(topic, subtopic) from the heading path, skipping generic headings.
+    With a ``document`` title that is the topic and the section the
+    subtopic."""
     section = path[-1] if path else ""
     if not section:
-        return base_topic, ""
+        return document or base_topic, ""
     if section.lower() not in _generic_headings():
-        return section, section
+        return document or section, section
     named = [h for h in path if h.lower() not in _generic_headings()]
     if not named:
-        return base_topic, section
-    return " > ".join(named[-2:]), f"{section} ({named[-1]})"
+        return document or base_topic, section
+    return (document or " > ".join(named[-2:]),
+            f"{section} ({named[-1]})")
 
 
 def _code_child(rec: Record, section: Section, example: tuple[str, Block, str],
-                part: int, base_topic: str) -> Record:
+                part: int, base_topic: str, document: str = "") -> Record:
     from ..quality.content_analysis import classify_difficulty
     instruction, block, explanation = example
     fields: dict[str, Any] = {
@@ -343,15 +364,21 @@ def _code_child(rec: Record, section: Section, example: tuple[str, Block, str],
         rtype = "coding_qa"
         if explanation:
             fields["explanation"] = explanation
-    topic, subtopic = _labels(section.path, base_topic)
+    topic, subtopic = _labels(section.path, base_topic, document)
     child = _child(rec, rtype, fields, part, topic=topic, subtopic=subtopic,
-                   section_path=" > ".join(section.path[-4:]))
+                   section_path=" > ".join(section.path[-4:]),
+                   title=subtopic if document else "")
     level, conf, reasons = classify_difficulty(instruction, fields["code"],
                                                rtype)
     child.difficulty = level
     child.checks["difficulty_evidence"] = {
         "level": level, "confidence": conf, "reasons": reasons}
     return child
+
+
+# trailing headings or bold labels whose content went elsewhere
+_ORPHAN_TAIL_RE = re.compile(
+    r"(?:\n[ \t]*\n {0,3}(?:#{1,6} [^\n]*|\*\*[^*\n]+\*\*))+\s*\Z")
 
 
 def _doc_chunks(sections: list[Section], chunk_max: int,
@@ -366,13 +393,22 @@ def _doc_chunks(sections: list[Section], chunk_max: int,
                 path, previous = merged[-1]
                 related = (section.path[:-1] == path[:-1]
                            or section.path[:len(path)] == path)
+                # a small tail may overshoot the target size a little
+                limit = chunk_max + (chunk_max // 10
+                                     if len(body) < chunk_max // 10 else 0)
                 if (related and min(len(previous), len(body)) < chunk_max // 6
-                        and len(previous) + len(body) + 2 <= chunk_max):
+                        and len(previous) + len(body) + 2 <= limit):
+                    # label a parent's short intro by the section it opens
+                    if (section.path[:len(path)] == path
+                            and len(previous) < len(body)):
+                        path = section.path
                     merged[-1] = (path, f"{previous}\n\n{body}")
                     continue
             merged.append((section.path, body))
     chunks, dropped = [], Counter()
     for path, body in merged:
+        if body.count("```") % 2 == 0:
+            body = _ORPHAN_TAIL_RE.sub("", body)
         if is_link_list(body):
             dropped["link_list"] += 1
         elif len(body) < chunk_min:
@@ -395,6 +431,42 @@ def _literal_qa(rec: Record, text: str) -> list[Record]:
     return out
 
 
+_ANNOUNCES_RE = re.compile(
+    r"\b(this (document|section|chapter|guide|page|tutorial|tour|howto)|"
+    r"we (will|are going to) (cover|look|see|learn|explore))\b", re.I)
+
+
+def _is_intro_blurb(child: Record) -> bool:
+    """"# Title" and one short paragraph announcing what follows."""
+    return (child.record_type == "docs_chunk" and len(child.text) < 250
+            and child.text.startswith("# ") and "```" not in child.text
+            and child.text.count("\n\n") <= 1
+            and bool(_ANNOUNCES_RE.search(child.text)))
+
+
+# "See <other section>." alone is no answer
+_CROSS_REFERENCE_RE = re.compile(
+    r"\W*(please )?(see|refer to|read|check( out)?)\b", re.I)
+
+
+def _is_cross_reference(answer: str) -> bool:
+    return len(answer) < 200 and bool(_CROSS_REFERENCE_RE.match(answer))
+
+
+def _is_citation(block: Block) -> bool:
+    """A request to cite the project, or its BibTeX entry."""
+    if block.kind == "code":
+        return bool(_BIBTEX_RE.match(block.code))
+    return (len(block.text) < 400 and bool(_CITE_RE.search(block.text))
+            and bool(_CITED_WORK_RE.search(block.text)))
+
+
+_BIBTEX_RE = re.compile(r"\s*@\w+\s*\{[^,{}\n]*,\s*\w+\s*=")
+_CITE_RE = re.compile(r"\b(cite|citing|citations?|bibtex)\b", re.I)
+_CITED_WORK_RE = re.compile(r"\b(paper|publication|article|research|work)\b",
+                            re.I)
+
+
 def _has_program_code(section: Section) -> bool:
     """A substantial code block that is not just shell commands."""
     from ..quality.content_analysis import detect_code_language
@@ -411,7 +483,8 @@ def _is_housekeeping(section: Section, preamble: bool) -> bool:
     """Setup notes, or a project's description of itself (README sources)."""
     if _has_program_code(section):
         return False
-    if any(_SETUP_HEADING_RE.search(title) for title in section.path):
+    if any(_SETUP_HEADING_RE.search(title) or _PROJECT_HEADING_RE.match(title)
+           for title in section.path):
         return True
     return preamble and bool(_SELF_DESCRIPTION_RE.search(
         section.text(include_heading=False)))
@@ -449,8 +522,12 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
             return pairs
 
     base_topic = derive_topic_label(rec)
+    document = _document_title(rec, sections)
     readme = teaching and rec.source_provider not in _CONTEXT_SOURCES
     need_code = readme and example_language is not None
+    if readme:
+        for section in sections:
+            section.blocks = [b for b in section.blocks if not _is_citation(b)]
     # the introduction of a multi-section document: everything before H2
     preamble_end = next((i for i, s in enumerate(sections) if s.level >= 2),
                         0)
@@ -464,11 +541,12 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
         pending.clear()
         for path, body in chunks:
             body, actions = trim_incomplete(body)
-            topic, subtopic = _labels(path, base_topic)
+            topic, subtopic = _labels(path, base_topic, document)
             child = _child(rec, "docs_chunk",
                            {"section": path[-1] if path else "", "body": body},
                            len(children) + 1, topic=topic, subtopic=subtopic,
-                           section_path=" > ".join(path[-4:]))
+                           section_path=" > ".join(path[-4:]),
+                           title=subtopic if document else "")
             level, conf, reasons = classify_difficulty(body, "", "docs_chunk")
             if level:
                 child.difficulty = level
@@ -499,16 +577,19 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
                 parts.append(sections[end].text())
                 end += 1
             answer = "\n\n".join(p for p in parts if p).strip()
-            if len(answer) >= 40 and not is_link_list(answer):
+            if (len(answer) >= 40 and not is_link_list(answer)
+                    and not _is_cross_reference(answer)):
                 flush_prose()
                 i = end
-                parent_topic = _labels(section.path[:-1], base_topic)[0]
+                question = section.heading[:120]
                 children.append(_child(
                     rec, "qa", {"question": section.heading[:500],
                                 "answer": answer[:20000]},
-                    len(children) + 1, topic=section.heading[:80],
-                    subtopic=parent_topic,
-                    section_path=" > ".join(section.path[-4:])))
+                    len(children) + 1, topic=document or question,
+                    subtopic=(question if document
+                              else _labels(section.path[:-1], base_topic)[0]),
+                    section_path=" > ".join(section.path[-4:]),
+                    title=question))
                 continue
         if any(_qualifies(b) for b in section.blocks):
             examples = _code_examples(section)
@@ -517,7 +598,7 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
                 for example in examples:
                     children.append(_code_child(rec, section, example,
                                                 len(children) + 1,
-                                                base_topic))
+                                                base_topic, document))
                 continue
         if section.blocks:
             pending.append(section)
@@ -531,6 +612,10 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
             kept = [c for c in children if _shows_usage(c, example_language)]
             dropped["readme_without_code"] += len(children) - len(kept)
             children = kept
+        if len(children) > 1:
+            kept = [c for c in children if not _is_intro_blurb(c)]
+            dropped["intro_blurb"] += len(children) - len(kept)
+            children = kept
         if dropped := +dropped:
             rec.checks["dropped_sections"] = dict(dropped)
         if children or dropped:
@@ -541,8 +626,9 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
         return []
     if rec.record_type == "document" and len(text) >= min_prose:
         rec.record_type = "docs_chunk"
-        if not rec.topic or rec.topic == (rec.extraction or {}).get("prompt"):
+        if not rec.topic or any(s.heading for s in sections):
             rec.topic = derive_topic_label(rec)
+            rec.subtopic = rec.subtopic or rec.topic
         rec.fields.setdefault("section", "")
     return [rec]
 
@@ -566,7 +652,7 @@ def _generic_headings() -> frozenset[str]:
 
 def _child(parent: Record, record_type: str, fields: dict[str, Any],
            part: int, topic: str = "", subtopic: str = "",
-           section_path: str = "") -> Record:
+           section_path: str = "", title: str = "") -> Record:
     """Build a typed child record inheriting the parent's provenance.
 
     Language (prose and code) is detected per child — never inherited as a
@@ -582,7 +668,7 @@ def _child(parent: Record, record_type: str, fields: dict[str, Any],
     child.record_type = record_type
     child.fields = fields
     child.text = text
-    child.title = (topic or parent.title)[:120]
+    child.title = (title or topic or parent.title)[:120]
     child.topic = (topic or parent.topic)[:80]
     child.subtopic = (subtopic or "")[:120]
     child.duplicate_of = ""

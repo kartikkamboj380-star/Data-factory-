@@ -70,17 +70,17 @@ def build_queries(topic: str, dataset_type: str = "general",
                  and t not in GENERIC_TOPIC_WORDS][:3]
         if extra:
             subject = " ".join(extra)
-            return [f"{subject} language:{qualifier} stars:>20 "
-                    "in:name,description,topics,readme",
+            return [(f"{subject} language:{qualifier} stars:>20 "
+                    "in:name,description,topics,readme"),
                     f"{subject} tutorial language:{qualifier} stars:>10"]
         if dataset_type == "technical_docs":
-            return [f"documentation in:readme language:{qualifier} "
-                    "stars:>1000"]
-        return [f"{word} tutorial in:name,description "
-                f"language:{qualifier} stars:>100",
+            return [(f"documentation in:readme language:{qualifier} "
+                    "stars:>1000")]
+        return [(f"{word} tutorial in:name,description "
+                f"language:{qualifier} stars:>100"),
                 f"topic:{word}-tutorial stars:>20",
-                f"learn {word} in:name,description "
-                f"language:{qualifier} stars:>100"]
+                (f"learn {word} in:name,description "
+                f"language:{qualifier} stars:>100")]
     if not terms:
         return ["stars:>100"]
     return [f"{' '.join(terms[:4])} in:name,description,readme stars:>5"]
