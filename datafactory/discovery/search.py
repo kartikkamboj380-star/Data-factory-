@@ -67,7 +67,7 @@ class SearchEngine:
             url = _unwrap_redirect(href)
             if not url.startswith(("http://", "https://")):
                 continue
-            snippet_el = a.find_parent(class_=re.compile("result", re.I))
+            snippet_el = a.find_parent(class_=re.compile("result", re.IGNORECASE))
             snippet = ""
             if snippet_el:
                 sn = snippet_el.select_one(".result__snippet")

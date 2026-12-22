@@ -13,8 +13,9 @@ import csv
 import io
 import json
 import logging
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from ..records import Record
 from ..schemas import export_view, to_chat_messages, to_instruction_io
@@ -164,10 +165,10 @@ class ShardWriter:
     def records_written(self) -> int:
         return self._records
 
-    def __enter__(self) -> "ShardWriter":
+    def __enter__(self) -> ShardWriter:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
 

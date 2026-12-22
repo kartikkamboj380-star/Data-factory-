@@ -22,17 +22,24 @@ import logging
 import os
 import shutil
 import tempfile
+from collections.abc import AsyncIterator
 from itertools import zip_longest
 from pathlib import Path
-from typing import AsyncIterator
 from urllib.parse import quote_plus
 
 from ...collect.archive_safe import download_stream, extract_tar_safe
 from ...licensing import normalize_license
 from ...util import GENERIC_TOPIC_WORDS
-from ..base import (DiscoveryContext, RawItem, SearchFailed, SourceProvider,
-                    register_provider, relevance_score, topic_keywords,
-                    topic_terms)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SearchFailed,
+    SourceProvider,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+    topic_terms,
+)
 
 log = logging.getLogger("datafactory.provider.github")
 

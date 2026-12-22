@@ -59,7 +59,7 @@ _BOILERPLATE_HEADINGS = frozenset({
 # changelog entries: "1.2.0 (2016-12-30)", "[2.0] - 2021-01-02", "v3.1.4"
 _VERSION_HEADING_RE = re.compile(
     r"^\[?(?:version\s+)?v?\d+\.\d+[\w.]*\]?\s*(?:[-–—:(]\s*)?"
-    r"\d{4}-\d{2}-\d{2}\)?$|^v\d+\.\d+(?:\.\d+)*$", re.I)
+    r"\d{4}-\d{2}-\d{2}\)?$|^v\d+\.\d+(?:\.\d+)*$", re.IGNORECASE)
 # "2.2.1 Definition", "3. Loops": section numbers are not part of the title
 _LEADING_EMOJI_RE = re.compile("^[\\U0001F300-\\U0001FAFF\u2600-\u27BF\uFE0F ]+")
 _SECTION_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)+\.?|\d+\.)\s+")
@@ -176,7 +176,7 @@ def is_boilerplate_path(path: tuple[str, ...]) -> bool:
 def is_link_list(text: str) -> bool:
     """Mostly links (tables of contents, "awesome" lists, resource dumps)."""
     prose = re.sub(r"^ {0,3}(```|~~~).*?^ {0,3}\1", "", text,
-                   flags=re.M | re.S)
+                   flags=re.MULTILINE | re.DOTALL)
     lines = sum(1 for line in prose.split("\n") if line.strip())
     links = len(_LINK_RE.findall(prose))
     return links >= 5 and links >= 0.35 * lines

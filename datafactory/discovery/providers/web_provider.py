@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 from ...collect.crawler import Crawler, MemoryFrontier, PageEvent
 from ...config import CrawlConfig
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider, topic_keywords)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SourceProvider,
+    register_provider,
+    topic_keywords,
+)
 from ..search import SearchAggregator
 
 log = logging.getLogger("datafactory.provider.web")

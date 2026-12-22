@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from datafactory.clean import CleanPipeline
-from datafactory.clean.quality_checks import (CheckResult, check_boilerplate,
-                                              check_contradiction,
-                                              check_encoding, check_spam,
-                                              check_structure)
+from datafactory.clean.quality_checks import (
+    CheckResult,
+    check_boilerplate,
+    check_contradiction,
+    check_encoding,
+    check_spam,
+    check_structure,
+)
 from datafactory.config import QualityConfig
 from datafactory.quality import Verifier
 from datafactory.records import Record

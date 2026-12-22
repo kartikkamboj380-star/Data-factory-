@@ -19,11 +19,10 @@ import fnmatch
 import json
 import logging
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import AsyncIterator
 
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider)
+from ..base import DiscoveryContext, RawItem, SourceProvider, register_provider
 
 log = logging.getLogger("datafactory.provider.local")
 

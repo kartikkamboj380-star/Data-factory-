@@ -7,13 +7,12 @@ import json
 
 import pytest
 
+from datafactory.agent.planner import allocate_subtopic_budgets, build_plan
 from datafactory.config import Config
 from datafactory.export.writers import export_records
-from datafactory.schemas import export_view
 from datafactory.hardware import HardwareProfile, format_hardware_report
 from datafactory.records import Record
-from datafactory.agent.planner import (allocate_subtopic_budgets,
-                                       build_plan)
+from datafactory.schemas import export_view
 
 
 # ------------------------------------------------------------- hardware
@@ -102,10 +101,11 @@ def test_planner_record_types_and_difficulty_from_instruction():
 # ------------------------------------------------- local structured formats
 def _run_local(paths, **opts):
     import asyncio
-    from datafactory.discovery import get_provider, load_all_providers
-    from datafactory.discovery.base import DiscoveryContext
+
     from datafactory.collect.fetcher import AsyncFetcher
     from datafactory.config import NetworkConfig
+    from datafactory.discovery import get_provider, load_all_providers
+    from datafactory.discovery.base import DiscoveryContext
     load_all_providers()
     fetcher = AsyncFetcher(NetworkConfig(max_retries=0, timeout_seconds=5,
                                          respect_robots=False))

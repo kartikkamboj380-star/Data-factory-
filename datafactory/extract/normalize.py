@@ -18,16 +18,21 @@ from ..records import Record
 from ..util import now_iso
 from .html_extract import extract_main_content
 from .markup import clean_markdown, looks_like_rst, rst_to_markdown
-from .structured_extract import (extract_json_ld, jsonld_to_text,
-                                 npm_json_to_fields, pypi_json_to_fields,
-                                 looks_like_npm, looks_like_pypi)
+from .structured_extract import (
+    extract_json_ld,
+    jsonld_to_text,
+    looks_like_npm,
+    looks_like_pypi,
+    npm_json_to_fields,
+    pypi_json_to_fields,
+)
 
 log = logging.getLogger("datafactory.normalize")
 
-_FRONT_MATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", re.S)
+_FRONT_MATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", re.DOTALL)
 _MARKDOWN_TYPES = ("text/markdown", "text/x-markdown")
 _RST_TYPES = ("text/x-rst", "text/prs.fallenstein.rst")
-_HTML_BODY_RE = re.compile(r"<(p|div|h[1-6]|article|pre)\b", re.I)
+_HTML_BODY_RE = re.compile(r"<(p|div|h[1-6]|article|pre)\b", re.IGNORECASE)
 
 
 def _unix_lines(text: str) -> str:

@@ -14,11 +14,10 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..quality.language import (LANGUAGE_SCRIPT, _SCRIPTS, detect_language
-                                as _profile_detect_language, dominant_script,
-                                strip_non_prose as _strip_non_prose)
+from ..quality.language import _SCRIPTS, LANGUAGE_SCRIPT, dominant_script
+from ..quality.language import detect_language as _profile_detect_language
+from ..quality.language import strip_non_prose as _strip_non_prose
 from ..util import GENERIC_TOPIC_WORDS, keyword_pattern
-
 
 REPLACEMENT_CHAR = "\ufffd"
 
@@ -32,11 +31,11 @@ BOILERPLATE_LINE_RE = re.compile(
     r"^\s*(skip to (main )?content|sign in|log in|subscribe|share (this|on)|"
     r"cookie(s)? (policy|notice)|all rights reserved|privacy policy|terms of "
     r"(service|use)|follow us|copyright ©?\s*\d{4}|back to top|"
-    r"read more|click here|menu|home\s*[|>])\s*$", re.I)
+    r"read more|click here|menu|home\s*[|>])\s*$", re.IGNORECASE)
 SPAM_RE = re.compile(
     r"(buy now|act now|limited time offer|free money|earn \$?\d+|"
     r"guaranteed (income|profit)|click here to (win|claim)|"
-    r"crypto (pump|giveaway)|lottery|jackpot|viagra|casino)", re.I)
+    r"crypto (pump|giveaway)|lottery|jackpot|viagra|casino)", re.IGNORECASE)
 URL_RE = re.compile(r"https?://\S+")
 SENTENCE_RE = re.compile(r"[^.!?]+[.!?]+")
 
@@ -94,7 +93,7 @@ def detect_language(text: str) -> str | None:
     if _LANGDETECT_AVAILABLE:
         try:
             return _ld_detect(text)
-        except LangDetectException:  # noqa: BLE001 - langdetect-specific failure, ignore
+        except LangDetectException:
             pass
     # Fallback: dominant script -> language code (best effort, cannot
     # separate languages sharing a script)
@@ -132,7 +131,7 @@ def _langdetect_top(text: str) -> tuple[str, float] | None:
         return None
     try:
         probs = _ld_detect_langs(text)
-    except LangDetectException:  # noqa: BLE001 - langdetect-specific failure
+    except LangDetectException:
         return None
     if probs:
         best = probs[0]
@@ -153,7 +152,7 @@ class CheckResult:
     scores: dict[str, float] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)
 
-    def fail(self, reason: str) -> "CheckResult":
+    def fail(self, reason: str) -> CheckResult:
         self.ok = False
         self.reasons.append(reason)
         return self
@@ -362,16 +361,11 @@ _VERSION_KEYS = {"release", "releases", "version", "versions", "pr",
                  "prs", "issue", "issues", "commit", "commits",
                  "milestone", "milestones", "tag", "tags"}
 
-_CLAIM_STOPWORDS = set("""a an the and or but if then than that this these
-those of in on at to from by with as for into over under about is are was
-were be been being am do does did doing have has had it its he she they we
-you i not no can could may might must will would shall should which who whom
-whose what when where why how all any some each other such only also there
-here via per vs etc""".split())
+_CLAIM_STOPWORDS = set(["a", "an", "the", "and", "or", "but", "if", "then", "than", "that", "this", "these", "those", "of", "in", "on", "at", "to", "from", "by", "with", "as", "for", "into", "over", "under", "about", "is", "are", "was", "were", "be", "been", "being", "am", "do", "does", "did", "doing", "have", "has", "had", "it", "its", "he", "she", "they", "we", "you", "i", "not", "no", "can", "could", "may", "might", "must", "will", "would", "shall", "should", "which", "who", "whom", "whose", "what", "when", "where", "why", "how", "all", "any", "some", "each", "other", "such", "only", "also", "there", "here", "via", "per", "vs", "etc"])
 
 _CTX_RE = re.compile(
     r"\b([a-z][a-z0-9_ -]{3,60}?)\s+(?:is|are|was|were|equals?|measures?|"
-    r"contains?|has)\s+", re.I)
+    r"contains?|has)\s+", re.IGNORECASE)
 _NUM_RE = re.compile(r"(\d+(?:\.\d+)?)")
 
 
@@ -383,7 +377,7 @@ def _claim_tokens(sentence: str) -> set[str]:
 # fenced blocks and interpreter sessions (to the next blank line)
 _CODE_OR_SESSION_RE = re.compile(
     r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1[ \t]*$|\Z)|^[ \t]*>>> .*?(?:\n[ \t]*\n|\Z)",
-    re.M | re.S)
+    re.MULTILINE | re.DOTALL)
 
 
 def check_contradiction(text: str, res: CheckResult) -> CheckResult:
@@ -451,11 +445,11 @@ def check_contradiction(text: str, res: CheckResult) -> CheckResult:
 _BOILERPLATE_SENTENCE_RE = re.compile(
     r"licen[sc]e|copyright|all rights reserved|warranty|pull requests?|"
     r"contribut|pip install|npm install|see the|documentation|read ?the ?docs|"
-    r"feel free|please |issue tracker|changelog|code of conduct", re.I)
+    r"feel free|please |issue tracker|changelog|code of conduct", re.IGNORECASE)
 
 
 # same matches as r"[a-z]+ (is|are|was|can)" without the backtracking
-_FACT_SHAPE_RE = re.compile(r"\d|[a-z] (?:is|are|was|can)", re.I)
+_FACT_SHAPE_RE = re.compile(r"\d|[a-z] (?:is|are|was|can)", re.IGNORECASE)
 # ------------------------------------------------------------ stale content
 # Python 2-only / stale-version signals.  These are *flags*, not rejections:
 # the verifier caps flagged records at LIKELY and strict exports quarantine
@@ -463,7 +457,7 @@ _FACT_SHAPE_RE = re.compile(r"\d|[a-z] (?:is|are|was|can)", re.I)
 # training data.  A lone prose mention of "print" does not match -- the
 # statement form must begin a line, and weak builtin hints require the call
 # form -- so educational discussions of Python 2 are not falsely flagged.
-_PY2_PRINT_RE = re.compile(r"^\s*print\s+[^(\n]", re.M)
+_PY2_PRINT_RE = re.compile(r"^\s*print\s+[^(\n]", re.MULTILINE)
 _PY2_BUILTIN_RE = re.compile(
     r"\b(xrange|raw_input|basestring|unicode|has_key|long|file)\s*\(")
 _PY2_MODULE_RE = re.compile(r"\burllib2\b|\burlparse\b|\bhttplib\b|"
@@ -522,7 +516,7 @@ DATASET_CARD_PATTERNS = [
      ("dataset ",)),
     (r"\b(yaml|license|task_categories?|language_creators?)\s*:\s*\S", 1.0,
      ("yaml", "license", "task_categor", "language_creator")),
-    (r"^\s*(language|license|task_categories|size_categories|multilinguality)\s*:",  # noqa: E501
+    (r"^\s*(language|license|task_categories|size_categories|multilinguality)\s*:",
      1.5, ("language", "license", "task_categories", "size_categories",
            "multilinguality")),
     (r"\b(num (examples|rows)|splits|train split|validation split|test split)\b",
@@ -581,16 +575,16 @@ def _candidates(table, low: str):
             if any(lit in low for lit in literals)]
 
 
-DATASET_CARD_COMPILED = _compile_gated(DATASET_CARD_PATTERNS, re.I | re.M)
-PROMO_COMPILED = _compile_gated(PROMO_PATTERNS, re.I)
+DATASET_CARD_COMPILED = _compile_gated(DATASET_CARD_PATTERNS, re.IGNORECASE | re.MULTILINE)
+PROMO_COMPILED = _compile_gated(PROMO_PATTERNS, re.IGNORECASE)
 
 # SEO keyword-stuffing: one word far too frequent in a long document.
 SEO_MIN_WORDS = 60
 SEO_MAX_KEYWORD_RATIO = 0.10
 
 
-def check_contamination(text: str, res: "CheckResult",
-                        title: str = "") -> "CheckResult":
+def check_contamination(text: str, res: CheckResult,
+                        title: str = "") -> CheckResult:
     """Reject dataset/model cards, ads, benchmark promos and SEO stuffing.
 
     Conservative: fires only on several *independent* evidence signals, so
@@ -676,10 +670,10 @@ INJECTION_PATTERNS = [
      r"(agent|assistant|model)\b"), 2.0, ("you are a",)),
 ]
 INJECTION_THRESHOLD = 2.0
-INJECTION_COMPILED = _compile_gated(INJECTION_PATTERNS, re.I)
+INJECTION_COMPILED = _compile_gated(INJECTION_PATTERNS, re.IGNORECASE)
 
 
-def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
+def check_prompt_injection(text: str, res: CheckResult) -> CheckResult:
     """Flag instruction-injection attempts embedded in collected content.
 
     Sets ``scores['injection_score']`` and ``meta['injection_hits']``; when
@@ -710,30 +704,7 @@ def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
 # domain-specific terms at all.  These are context-free fragments — UI
 # chrome, link lists, "click here" filler — that add no training value.
 _FUNCTION_WORDS = frozenset(
-    """the be to of and a in that have i it for not on with he as you do at
-    this but his by from they we say her she or an will my one all would
-    there their what so up out if about who get which go me when make can
-    like time no just him know take people into year your good some could
-    them see other than then now look only come its over think also back
-    after use two how our work first well way even new want because any
-    these give day most us is are was were been has had it its he she they
-    we you i not no can could may might must will would shall should which
-    who whom whose what when where why how all any some each other such
-    only also there here via per vs etc a an the am do does did having
-    being been had has have is are was were will would could should may
-    might must can shall shall can't won't don't isn't aren't wasn't
-    weren't hasn't haven't hadn't doesn't didn't won't wouldn't couldn't
-    shouldn't mightn't mustn't i'm you're he's she's it's we're they're
-    i've you've we've they've i'd you'd he'd she'd we'd they'd let's
-    here there where when why how what which who whom whose this that
-    these those am is are was were be been being have has had having do
-    does did doing will would could should may might must can shall ought
-    need dare used going want like love hate know think believe feel seem
-    appear become remain stay keep hold make let get give take put set
-    come go see look find tell ask ask answer say say speak talk tell
-    say call call try try use work live leave let put set get give
-    take make do go come see know think want give take come go see
-    know think want say tell ask call work live leave try use""".split())
+    ["the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not", "on", "with", "he", "as", "you", "do", "at", "this", "but", "his", "by", "from", "they", "we", "say", "her", "she", "or", "an", "will", "my", "one", "all", "would", "there", "their", "what", "so", "up", "out", "if", "about", "who", "get", "which", "go", "me", "when", "make", "can", "like", "time", "no", "just", "him", "know", "take", "people", "into", "year", "your", "good", "some", "could", "them", "see", "other", "than", "then", "now", "look", "only", "come", "its", "over", "think", "also", "back", "after", "use", "two", "how", "our", "work", "first", "well", "way", "even", "new", "want", "because", "any", "these", "give", "day", "most", "us", "is", "are", "was", "were", "been", "has", "had", "it", "its", "he", "she", "they", "we", "you", "i", "not", "no", "can", "could", "may", "might", "must", "will", "would", "shall", "should", "which", "who", "whom", "whose", "what", "when", "where", "why", "how", "all", "any", "some", "each", "other", "such", "only", "also", "there", "here", "via", "per", "vs", "etc", "a", "an", "the", "am", "do", "does", "did", "having", "being", "been", "had", "has", "have", "is", "are", "was", "were", "will", "would", "could", "should", "may", "might", "must", "can", "shall", "shall", "can't", "won't", "don't", "isn't", "aren't", "wasn't", "weren't", "hasn't", "haven't", "hadn't", "doesn't", "didn't", "won't", "wouldn't", "couldn't", "shouldn't", "mightn't", "mustn't", "i'm", "you're", "he's", "she's", "it's", "we're", "they're", "i've", "you've", "we've", "they've", "i'd", "you'd", "he'd", "she'd", "we'd", "they'd", "let's", "here", "there", "where", "when", "why", "how", "what", "which", "who", "whom", "whose", "this", "that", "these", "those", "am", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had", "having", "do", "does", "did", "doing", "will", "would", "could", "should", "may", "might", "must", "can", "shall", "ought", "need", "dare", "used", "going", "want", "like", "love", "hate", "know", "think", "believe", "feel", "seem", "appear", "become", "remain", "stay", "keep", "hold", "make", "let", "get", "give", "take", "put", "set", "come", "go", "see", "look", "find", "tell", "ask", "ask", "answer", "say", "say", "speak", "talk", "tell", "say", "call", "call", "try", "try", "use", "work", "live", "leave", "let", "put", "set", "get", "give", "take", "make", "do", "go", "come", "see", "know", "think", "want", "give", "take", "come", "go", "see", "know", "think", "want", "say", "tell", "ask", "call", "work", "live", "leave", "try", "use"])
 
 _CONTENT_HINT_RE = re.compile(
     r"\b(def |class |import |from |function |const |let |var |SELECT |"
@@ -742,7 +713,7 @@ _CONTENT_HINT_RE = re.compile(
     r"variable|parameter|argument|function|class|method|object|"
     r"array|string|integer|boolean|dictionary|list|tuple|set|"
     r"module|package|library|framework|algorithm|data structure|"
-    r"algorithm|iteration|recursion|exception|debug|test|deploy\b)", re.I)
+    r"algorithm|iteration|recursion|exception|debug|test|deploy\b)", re.IGNORECASE)
 
 _MAX_FUNCTION_RATIO = 0.85     # above this, text is mostly function words
 _MIN_CONTENT_WORDS = 3          # fewer than 3 content hints = context-free

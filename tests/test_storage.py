@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 from datafactory.records import Record, Stage
-from datafactory.storage import (DedupIndex, JobState, Phase, StageWriter,
-                                 iter_stage_records, stage_bytes,
-                                 stage_record_count, stage_stats)
+from datafactory.storage import (
+    DedupIndex,
+    JobState,
+    Phase,
+    StageWriter,
+    iter_stage_records,
+    stage_bytes,
+    stage_record_count,
+    stage_stats,
+)
 
 
 def _rec(i: int) -> Record:

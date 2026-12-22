@@ -14,8 +14,9 @@ import os
 import threading
 from array import array
 from collections import Counter, OrderedDict
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from ..records import Record, Stage, record_from_json
 
@@ -113,10 +114,10 @@ class StageWriter:
     def records_written(self) -> int:
         return self._records_written
 
-    def __enter__(self) -> "StageWriter":
+    def __enter__(self) -> StageWriter:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
 

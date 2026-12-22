@@ -3,8 +3,7 @@ import pytest
 
 from datafactory.config import Config, load_config
 from datafactory.records import Record, Stage, Verdict
-from datafactory.util import (human_size, parse_size, RateTracker,
-                              sha256_text)
+from datafactory.util import RateTracker, human_size, parse_size, sha256_text
 
 
 class TestParseSize:

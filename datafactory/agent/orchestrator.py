@@ -25,19 +25,26 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
+from .. import __version__ as _ENGINE_VERSION
 from ..clean import CleanPipeline
 from ..collect.fetcher import AsyncFetcher
 from ..config import Config
-from ..discovery import (DiscoveryContext, RawItem, get_provider,
-                         load_all_providers, topic_keywords)
+from ..discovery import (
+    DiscoveryContext,
+    RawItem,
+    get_provider,
+    load_all_providers,
+    topic_keywords,
+)
 from ..export.dataset import ExportOutcome, export_dataset, provider_report
 from ..export.hf import SplitWriter, write_attributions, write_hf_layout
-from ..export.manifest import (build_manifest, target_reached,
-                               write_manifest)
+from ..export.manifest import build_manifest, target_reached, write_manifest
 from ..export.quarantine import ReasonReport
 from ..export.writers import make_writer
 from ..extract import extract_records_from_raw
@@ -46,14 +53,20 @@ from ..quality import Verifier, admission_check, policy_from_config
 from ..quality.language import LANGUAGE_SCRIPT
 from ..records import Record, Stage
 from ..report.metrics import Metrics
+from ..storage import (
+    DedupIndex,
+    JobState,
+    Phase,
+    ProgressTracker,
+    ResourceMonitor,
+    StageWriter,
+    iter_stage_records,
+    stage_bytes,
+    stage_dir,
+    stage_stats,
+)
 from ..storage.cache import ContentAddressedCache
-from ..storage import (DedupIndex, JobState, Phase, ProgressTracker,
-                       ResourceMonitor, StageWriter, iter_stage_records,
-                       stage_bytes, stage_dir, stage_stats)
-import subprocess
-import uuid
 from ..util import human_size, now_iso, parse_size
-from .. import __version__ as _ENGINE_VERSION
 from .llm import LLMClient, build_llm
 from .planner import Plan, apply_config_overrides, build_plan
 from .tools import TOOL_SCHEMAS, ToolExecutor
@@ -323,7 +336,7 @@ class Orchestrator:
         except asyncio.CancelledError:
             await self._pause()
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("job failed")
             self._note_error(f"fatal:{type(exc).__name__}:{exc}")
             self.state.set_phase(Phase.FAILED, error=str(exc)[:1000])
@@ -867,7 +880,7 @@ class Orchestrator:
             verification_summary = self._verifier.summary.to_dict()
 
         counters = self._counters()
-        cleaning_stats = {(k[6:] if k.startswith("clean_") else k): v
+        cleaning_stats = {(k.removeprefix("clean_")): v
                           for k, v in counters.items()
                           if k.startswith("clean_")}
         cleaning_stats["rejected_records"] = counters.get(

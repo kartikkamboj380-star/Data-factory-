@@ -29,9 +29,10 @@ import logging
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any
 
 from ..clean.quality_checks import sentence_facts
 from ..config import QualityConfig

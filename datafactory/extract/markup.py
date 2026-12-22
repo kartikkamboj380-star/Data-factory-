@@ -17,24 +17,24 @@ import re
 
 _FENCE_LINE_RE = re.compile(r"^\s{0,3}(```+|~~~+)")
 
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _BADGE_RE = re.compile(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)")
 _IMAGE_RE = re.compile(r"!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])")
 _EMPTY_LINK_RE = re.compile(r"\[\s*\](?:\([^)]*\)|\[[^\]]*\])")
 _REF_DEF_IMAGE_RE = re.compile(
     r"^\s*\[[^\]]+\]:\s*\S*(?:shields\.io|badge|\.svg|\.png|\.jpg|\.gif)\S*\s*$",
-    re.I | re.M)
-_HTML_HEADING_RE = re.compile(r"<h([1-6])\b[^>]*>(.*?)</h\1\s*>", re.I | re.S)
+    re.IGNORECASE | re.MULTILINE)
+_HTML_HEADING_RE = re.compile(r"<h([1-6])\b[^>]*>(.*?)</h\1\s*>", re.IGNORECASE | re.DOTALL)
 _HTML_LINK_RE = re.compile(
     r"<a\b[^>]*\bhref\s*=\s*[\"']([^\"']*)[\"'][^>]*>(.*?)</a\s*>",
-    re.I | re.S)
-_HTML_CODE_RE = re.compile(r"<(code|kbd|tt)\b[^>]*>([^<\n]*)</\1\s*>", re.I)
-_HTML_BREAK_RE = re.compile(r"<br\s*/?>", re.I)
+    re.IGNORECASE | re.DOTALL)
+_HTML_CODE_RE = re.compile(r"<(code|kbd|tt)\b[^>]*>([^<\n]*)</\1\s*>", re.IGNORECASE)
+_HTML_BREAK_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _HTML_PRE_RE = re.compile(
     r"<pre\b([^>]*)>\s*(?:<code\b([^>]*)>)?(.*?)(?:</code\s*>\s*)?</pre\s*>",
-    re.I | re.S)
-_HTML_LANG_RE = re.compile(r"\blang(?:uage)?-([\w+#-]+)", re.I)
-_HEADING_ID_RE = re.compile(r"^(#{1,6}\s.*?)\s*\{#[^}\n]*\}[ \t]*$", re.M)
+    re.IGNORECASE | re.DOTALL)
+_HTML_LANG_RE = re.compile(r"\blang(?:uage)?-([\w+#-]+)", re.IGNORECASE)
+_HEADING_ID_RE = re.compile(r"^(#{1,6}\s.*?)\s*\{#[^}\n]*\}[ \t]*$", re.MULTILINE)
 # kramdown attribute lines, with the "* TOC" placeholder they decorate
 _KRAMDOWN_RE = re.compile(
     r"(?m)^(?:[ \t]*[*-][ \t]+TOC[ \t]*\n)?[ \t]*\{:[^}\n]*\}[ \t]*\n?")
@@ -44,7 +44,7 @@ _HTML_TAG_RE = re.compile(
     r"colgroup|dd|del|details|dfn|div|dl|dt|em|figcaption|figure|font|h[1-6]|"
     r"head|hr|html|i|img|ins|li|main|mark|nav|ol|p|picture|pre|q|s|samp|"
     r"section|small|source|span|strike|strong|sub|summary|sup|table|tbody|td|"
-    r"tfoot|th|thead|tr|u|ul|var|video|wbr)\b[^<>]*>", re.I)
+    r"tfoot|th|thead|tr|u|ul|var|video|wbr)\b[^<>]*>", re.IGNORECASE)
 _BLANK_RUN_RE = re.compile(r"\n{3,}")
 
 
@@ -80,7 +80,7 @@ def _pre_to_fence(m: re.Match[str]) -> str:
 # navigation lines such as "**[⬆ back to top](#contents)**"
 _BACK_TO_TOP_RE = re.compile(
     r"^[ \t>*_]*(?:\[[^\]\n]*\bback to (?:the )?top\b[^\]\n]*\]\([^)\n]*\)"
-    r"|(?:⬆️?|↑)?[ \t]*back to (?:the )?top)[ \t*_]*$\n?", re.I | re.M)
+    r"|(?:⬆️?|↑)?[ \t]*back to (?:the )?top)[ \t*_]*$\n?", re.IGNORECASE | re.MULTILINE)
 
 
 def _clean_prose(prose: str) -> str:
@@ -146,7 +146,7 @@ _RST_EXPLICIT_RE = re.compile(r"^\s*\.\.(\s|$)")        # comment, target, ...
 _RST_LABEL_RE = re.compile(r"^\.\.\s+_([^:`]+):\s*$")
 _RST_ROLE_RE = re.compile(r":([\w:+-]+):`([^`]+)`")
 _RST_LINK_RE = re.compile(r"`([^`<]+?)\s*<([^>`]+)>`__?")
-_RST_LITERAL_RE = re.compile(r"``(.+?)``", re.S)
+_RST_LITERAL_RE = re.compile(r"``(.+?)``", re.DOTALL)
 # a trailing "_" never starts an identifier: "`x`s __get__" is not a reference
 _RST_REF_RE = re.compile(r"`([^`\n]+)`__?(?![\w`])")
 # a bare "name_" reference (no backticks) to a hyperlink target
@@ -167,10 +167,10 @@ _RST_BULLET_RE = re.compile(r"^\s*(?:[*+-]|\d+\.|#\.)\s+")
 _RST_FIELD_RE = re.compile(r"^:[\w -]+:(\s|$)")
 _RST_DOCINFO_RE = re.compile(
     r"^:(?:authors?|release|date|version|contact|copyright|organization|"
-    r"address|status|tocdepth|orphan|nosearch):(\s|$)", re.I)
+    r"address|status|tocdepth|orphan|nosearch):(\s|$)", re.IGNORECASE)
 _RST_SUBSTITUTION_DEF_RE = re.compile(     # the text may be indented below
     r"^\.\.\s+\|([^|\n]+)\|\s+(replace|image|unicode)::[ \t]*(.*(?:\n[ \t]+\S.*)*)$",
-    re.M)
+    re.MULTILINE)
 _CODE_SPAN_RE = re.compile(r"(`[^`\n]*`)")
 # a punctuation run on its own between blank lines is a transition, not text
 _RST_TRANSITION_RE = re.compile(r"^([=\-~^*+#.:_])\1{3,}[ \t]*$")
@@ -179,7 +179,7 @@ _BIBTEX_RE = re.compile(r"\s*@\w+\s*\{[^,{}\n]*,\s*\w+\s*=")
 _DOUBLED_THE_RE = re.compile(r"\bthe the\b")
 _PYTHONIC_RE = re.compile(
     r"^\s*(>>>|def \w|class \w|(from \w[\w.]* )?import \w|for \w+ in |"
-    r"print\(|if .+:\s*$|\w+(\.\w+)* = )", re.M)
+    r"print\(|if .+:\s*$|\w+(\.\w+)* = )", re.MULTILINE)
 
 # roles whose target names code (rendered in backticks)
 _CODE_ROLES = frozenset({
@@ -245,7 +245,7 @@ def _quoted_name(target: str) -> str:
 
 def _rst_role(m: re.Match, labels: dict[str, str]) -> str:
     role, target = m.group(1).rsplit(":", 1)[-1], m.group(2).strip()
-    explicit = re.match(r"(.*?)\s*<[^<>]*>$", target, re.S)
+    explicit = re.match(r"(.*?)\s*<[^<>]*>$", target, re.DOTALL)
     if explicit:                       # :role:`title <target>`
         target = explicit.group(1).lstrip("!")
         if " " in target:              # a title, not a code name
@@ -628,8 +628,8 @@ def rst_to_markdown(text: str,
 def looks_like_rst(text: str) -> bool:
     """Cheap check used when a registry declares no content type."""
     sample = text[:4000]
-    if "```" in sample or re.search(r"^#{1,6}\s", sample, re.M):
+    if "```" in sample or re.search(r"^#{1,6}\s", sample, re.MULTILINE):
         return False
     return bool(re.search(
         r"^\.\.\s+[\w-]+::|^[=\-~]{3,}\s*$|::\s*$|``\w|`[^`\n]+ <[^>\n]+>`_",
-        sample, re.M))
+        sample, re.MULTILINE))

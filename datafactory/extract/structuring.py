@@ -22,10 +22,29 @@ from __future__ import annotations
 
 import logging
 import re
-from ast import (AnnAssign, Assign, AsyncFunctionDef, AugAssign, BinOp, Call,
-                 ClassDef, Compare, For, FunctionDef, If, Import, ImportFrom,
-                 Load, Name, Return, Try, While, With, parse as parse_python,
-                 walk)
+from ast import (
+    AnnAssign,
+    Assign,
+    AsyncFunctionDef,
+    AugAssign,
+    BinOp,
+    Call,
+    ClassDef,
+    Compare,
+    For,
+    FunctionDef,
+    If,
+    Import,
+    ImportFrom,
+    Load,
+    Name,
+    Return,
+    Try,
+    While,
+    With,
+    walk,
+)
+from ast import parse as parse_python
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
@@ -33,9 +52,16 @@ from typing import Any
 
 from ..discovery.reference_sources import CURATED_PROVIDERS
 from ..records import Record
-from .chunking import (CHUNK_MAX_CHARS, CHUNK_MIN_CHARS, Block, Section,
-                       is_boilerplate_path, is_link_list, split_blocks,
-                       split_sections)
+from .chunking import (
+    CHUNK_MAX_CHARS,
+    CHUNK_MIN_CHARS,
+    Block,
+    Section,
+    is_boilerplate_path,
+    is_link_list,
+    split_blocks,
+    split_sections,
+)
 
 # NOTE: content_analysis is imported lazily inside functions below to
 # avoid a circular import (quality -> clean -> extract).
@@ -44,7 +70,7 @@ log = logging.getLogger("datafactory.structure")
 
 QA_LITERAL_RE = re.compile(
     r"^(?:Q[:.)]\s*(.+?)\s*$)\n+\s*(?:A[:.)]\s*(.+?)\s*$)",
-    re.I | re.S | re.M)
+    re.IGNORECASE | re.DOTALL | re.MULTILINE)
 MIN_CODE_LINES = 3
 MIN_CODE_CHARS = 60
 MIN_PROSE_CHARS = 120
@@ -59,18 +85,18 @@ MAX_INSTRUCTION_CHARS = 600
 _CONTEXT_SOURCES = CURATED_PROVIDERS | {"local"}
 _SETUP_HEADING_RE = re.compile(
     r"\b(install(ation|ing|s)?|requirements?|dependenc(y|ies)|prerequisites|"
-    r"set ?up|setting up)\b|^\W*environments?\W*$", re.I)
+    r"set ?up|setting up)\b|^\W*environments?\W*$", re.IGNORECASE)
 _PROJECT_HEADING_RE = re.compile(
     r"\W*(development|developer guide|endorsement\b.*|road ?map|funding|"
     r"project status|maintainers?|how to use th(is|e) (repo(sitory)?|project)"
-    r")\W*$", re.I)
+    r")\W*$", re.IGNORECASE)
 _SELF_DESCRIPTION_RE = re.compile(
     r"\bthis (project|repo(sitory)?|package|library|module|tool|software|"
     r"collection|book|code)\b|\bsource code (for|of)\b|\bwelcome to\b|"
     r"\bis (a|an) [\w ,+*-]{0,60}?\b(library|package|framework|toolkit|tool|"
     r"module|implementation|wrapper|port|extension|plugin|client|sdk)\b",
-    re.I)
-_ANAPHORIC_RE = re.compile(r"\b(this|these|it)\b", re.I)
+    re.IGNORECASE)
+_ANAPHORIC_RE = re.compile(r"\b(this|these|it)\b", re.IGNORECASE)
 _SHELL_TAGS = frozenset({"bash", "sh", "shell", "console", "zsh", "batch",
                          "bat", "powershell", "ps1", "cmd", "shell-session"})
 # fences that hold program output, logs or diagrams rather than code
@@ -85,12 +111,12 @@ MAX_OUTPUT_CHARS = 2000
 # teach a language that no longer runs)
 _PYTHON2_RE = re.compile(
     r"^[ \t]*(?:>>> )?print[ \t]+(?![(=.\[,)])(?:>>|[\w\"'%-])"
-    r"|^[ \t]*except[ \t]+[\w.]+[ \t]*,[ \t]*\w+[ \t]*:", re.M)
+    r"|^[ \t]*except[ \t]+[\w.]+[ \t]*,[ \t]*\w+[ \t]*:", re.MULTILINE)
 # labels that set two code blocks against each other, heading a paragraph
 _CONTRAST_RE = re.compile(
     r"^[\W_]*(bad|good|wrong|right|correct|incorrect|don'?t|do|yes|no|avoid|"
     r"prefer|(even )?better|worse)\b([^\w\n]*$|[^\n]{0,40}:[*_ ]*$|[*_ ]{0,3}:)",
-    re.I | re.M)
+    re.IGNORECASE | re.MULTILINE)
 # fence tags naming a topic language (for other languages: the name itself)
 FENCE_TAGS = {
     "python": ("python", "py", "pycon", "python3", "py3", "ipython"),
@@ -518,7 +544,7 @@ def _literal_qa(rec: Record, text: str) -> list[Record]:
 
 _ANNOUNCES_RE = re.compile(
     r"\b(this (document|section|chapter|guide|page|tutorial|tour|howto)|"
-    r"we (will|are going to) (cover|look|see|learn|explore))\b", re.I)
+    r"we (will|are going to) (cover|look|see|learn|explore))\b", re.IGNORECASE)
 
 
 def _is_intro_blurb(child: Record) -> bool:
@@ -531,7 +557,7 @@ def _is_intro_blurb(child: Record) -> bool:
 
 # "See <other section>." alone is no answer
 _CROSS_REFERENCE_RE = re.compile(
-    r"\W*(please )?(see|refer to|read|check( out)?)\b", re.I)
+    r"\W*(please )?(see|refer to|read|check( out)?)\b", re.IGNORECASE)
 
 
 def _is_cross_reference(answer: str) -> bool:
@@ -547,9 +573,9 @@ def _is_citation(block: Block) -> bool:
 
 
 _BIBTEX_RE = re.compile(r"\s*@\w+\s*\{[^,{}\n]*,\s*\w+\s*=")
-_CITE_RE = re.compile(r"\b(cite|citing|citations?|bibtex)\b", re.I)
+_CITE_RE = re.compile(r"\b(cite|citing|citations?|bibtex)\b", re.IGNORECASE)
 _CITED_WORK_RE = re.compile(r"\b(paper|publication|article|research|work)\b",
-                            re.I)
+                            re.IGNORECASE)
 
 
 def _has_program_code(section: Section) -> bool:
@@ -746,8 +772,7 @@ def _child(parent: Record, record_type: str, fields: dict[str, Any],
     in ``checks``.  The heading path and any original (possibly generic)
     heading are preserved as metadata.
     """
-    from ..quality.content_analysis import (detect_code_language,
-                                            detect_prose_language)
+    from ..quality.content_analysis import detect_code_language, detect_prose_language
     text = _child_text(record_type, fields)
     child = replace(parent)
     child.id = ""                                  # recomputed from content

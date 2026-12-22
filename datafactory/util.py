@@ -6,8 +6,8 @@ import hashlib
 import math
 import re
 import time
+from collections.abc import Iterable
 from functools import lru_cache
-from typing import Iterable
 
 _SIZE_UNITS = {
     "b": 1,
@@ -28,7 +28,7 @@ _SIZE_UNITS = {
 }
 
 
-def parse_size(text: str | int | float) -> int:
+def parse_size(text: str | float) -> int:
     """Parse a human size string ('10 GB', '500MB', '1.5GiB', 1024) into bytes."""
     if isinstance(text, (int, float)):
         if text < 0:
@@ -52,7 +52,7 @@ def parse_size(text: str | int | float) -> int:
     return int(value * _SIZE_UNITS[unit])
 
 
-def human_size(n: int | float) -> str:
+def human_size(n: float) -> str:
     """Format bytes as a human readable string."""
     n = float(n)
     for unit, factor in (("PB", 1000**5), ("TB", 1000**4), ("GB", 1000**3),

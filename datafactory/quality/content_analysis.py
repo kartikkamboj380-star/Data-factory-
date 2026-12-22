@@ -74,25 +74,25 @@ _SHELL_RE = re.compile(
     r"(?:install|run)|yarn\s|brew\s|pip\s+install|source\s|echo\s+\$|"
     r"(?:python3?|py)\s+(?:-m\s|[\w./-]+\.py\b)|node\s+[\w./-]+\.[cm]?js\b|"
     r"ls\s+-|rm\s+-|mv\s+|cp\s+|grep\s|cat\s+|tar\s|ssh\s|bash\s)",
-    re.M)
+    re.MULTILINE)
 _SHELL_OP_RE = re.compile(r"(?:&&|\|\||\|\s|\$\(|`[^`]+`|2>/dev/null|&>)")
 _SQL_RE = re.compile(
     r"\b(?:SELECT\s.+\sFROM\s|INSERT\s+INTO\s|UPDATE\s+\w+\s+SET\s|"
     r"DELETE\s+FROM\s|CREATE\s+TABLE\s|ALTER\s+TABLE\s|JOIN\s+\w+\s+ON\s)",
-    re.I)
+    re.IGNORECASE)
 _DOCKERFILE_RE = re.compile(
     r"^\s*(?:FROM\s+\w+|RUN\s+|COPY\s+|ADD\s+|WORKDIR\s|ENTRYPOINT\s|CMD\s)",
-    re.M)
+    re.MULTILINE)
 _PYTHON_RE = re.compile(
     r"(?:^\s*def\s+\w+\(|^\s*class\s+\w+|^\s*import\s+\w+|^\s*from\s+\w+\s+"
     r"import\s|print\(|^\s*if\s+__name__\s*==\s*['\"]__main__|self\.)",
-    re.M)
+    re.MULTILINE)
 _JS_RE = re.compile(
     r"(?:^\s*(?:const|let|var)\s+\w+\s*=|function\s+\w+\s*\(|"
     r"=>\s*{|console\.log\(|require\(['\"]|module\.exports)")
 _CLOJURE_RE = re.compile(r"(?:^\s*\(def[nsm]?\s|\(ns\s|\(let\s\[|\(fn\s)")
 _POWERSHELL_RE = re.compile(
-    r"(?:^\s*\$\w+\s*=|Get-\w+|Set-\w+|Invoke-\w+|Write-Host\s)", re.M)
+    r"(?:^\s*\$\w+\s*=|Get-\w+|Set-\w+|Invoke-\w+|Write-Host\s)", re.MULTILINE)
 
 _DANGEROUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("rm_rf_root", re.compile(r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f?[a-zA-Z]*\s+)?/"
@@ -197,7 +197,7 @@ def is_navigation_or_marketing(text: str) -> tuple[bool, str]:
         return True, "navigation_list"
     sponsor = re.search(
         r"\b(?:our\s+sponsors?|platinum\s+sponsor|gold\s+sponsor|"
-        r"backed\s+by|powered\s+by\s+\w+\s*(?:cloud|platform))\b", sample, re.I)
+        r"backed\s+by|powered\s+by\s+\w+\s*(?:cloud|platform))\b", sample, re.IGNORECASE)
     if sponsor and len(links) >= 3:
         return True, "sponsor_block"
     return False, ""
@@ -350,8 +350,7 @@ def registrable_domain(host: str) -> str:
     host = (host or "").strip().lower().rstrip(".")
     if not host:
         return ""
-    if host.startswith("www."):
-        host = host[4:]
+    host = host.removeprefix("www.")
     parts = host.split(".")
     if len(parts) <= 2:
         return host

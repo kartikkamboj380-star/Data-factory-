@@ -15,10 +15,10 @@ from collections import Counter
 
 _SAMPLE_CHARS = 6000
 
-_CODE_RE = re.compile(r"(```|~~~).*?(\1|\Z)|`[^`\n]*`", re.S)
-_DOCTEST_RE = re.compile(r"^\s*(?:>>>|\.\.\.|\$)\s.*$", re.M)
+_CODE_RE = re.compile(r"(```|~~~).*?(\1|\Z)|`[^`\n]*`", re.DOTALL)
+_DOCTEST_RE = re.compile(r"^\s*(?:>>>|\.\.\.|\$)\s.*$", re.MULTILINE)
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+|\]\([^)]*\)|\S+@\S+\.\w+")
-_WORD_RE = re.compile(r"[^\W\d_]+", re.U)
+_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 
 # ------------------------------------------------------------------ scripts
 _SCRIPTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(

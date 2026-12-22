@@ -23,10 +23,17 @@ import json
 import logging
 import os
 import urllib.parse
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
-from ..base import (DiscoveryContext, RawItem, SearchFailed, SourceProvider,
-                    register_provider, relevance_score, topic_keywords)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SearchFailed,
+    SourceProvider,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+)
 
 log = logging.getLogger("datafactory.provider.gitlab")
 

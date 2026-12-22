@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-
 from datafactory.collect.crawler import Crawler, MemoryFrontier, ScopeRules
 from datafactory.collect.fetcher import AsyncFetcher
-from datafactory.collect.sitemap import (extract_urls_from_sitemap,
-                                         SitemapDiscovery)
+from datafactory.collect.sitemap import SitemapDiscovery, extract_urls_from_sitemap
 from datafactory.config import CrawlConfig, NetworkConfig
 
 

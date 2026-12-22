@@ -48,21 +48,21 @@ KNOWN_SPDX = {
 _TEXT_FINGERPRINTS: list[tuple[str, re.Pattern[str]]] = [
     ("MIT", re.compile(r"Permission is hereby granted, free of charge, to any "
                        r"person obtaining a copy of this software and "
-                       r"associated documentation files", re.I)),
-    ("Apache-2.0", re.compile(r"Apache License\s*Version 2\.0", re.I)),
+                       r"associated documentation files", re.IGNORECASE)),
+    ("Apache-2.0", re.compile(r"Apache License\s*Version 2\.0", re.IGNORECASE)),
     ("BSD-3-Clause", re.compile(r"Redistribution and use in source and binary "
-                                r"forms, with or without modification", re.I)),
+                                r"forms, with or without modification", re.IGNORECASE)),
     ("ISC", re.compile(r"ISC License|Permission to use, copy, modify, and/or "
-                       r"distribute this software for any purpose", re.I)),
-    ("GPL-3.0-only", re.compile(r"GNU GENERAL PUBLIC LICENSE\s*Version 3", re.I)),
-    ("GPL-2.0-only", re.compile(r"GNU GENERAL PUBLIC LICENSE\s*Version 2", re.I)),
+                       r"distribute this software for any purpose", re.IGNORECASE)),
+    ("GPL-3.0-only", re.compile(r"GNU GENERAL PUBLIC LICENSE\s*Version 3", re.IGNORECASE)),
+    ("GPL-2.0-only", re.compile(r"GNU GENERAL PUBLIC LICENSE\s*Version 2", re.IGNORECASE)),
     ("LGPL-3.0-only", re.compile(r"GNU LESSER GENERAL PUBLIC LICENSE\s*Version 3",
-                                 re.I)),
-    ("MPL-2.0", re.compile(r"Mozilla Public License Version 2\.0", re.I)),
+                                 re.IGNORECASE)),
+    ("MPL-2.0", re.compile(r"Mozilla Public License Version 2\.0", re.IGNORECASE)),
     ("Unlicense", re.compile(r"This is free and unencumbered software released "
-                             r"into the public domain", re.I)),
-    ("CC-BY-4.0", re.compile(r"Creative Commons Attribution 4\.0", re.I)),
-    ("WTFPL", re.compile(r"DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE", re.I)),
+                             r"into the public domain", re.IGNORECASE)),
+    ("CC-BY-4.0", re.compile(r"Creative Commons Attribution 4\.0", re.IGNORECASE)),
+    ("WTFPL", re.compile(r"DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE", re.IGNORECASE)),
 ]
 
 _COPYLEFT = {"GPL", "LGPL", "AGPL", "MPL", "CDDL", "EPL", "EUPL", "CECILL"}
@@ -108,7 +108,7 @@ _GNU_RE = re.compile(
     r"(?:-|,)?\s*(?:version\s*|v\.?\s*)?(?P<ver>[123](?:\.\d)?)?"
     r"(?P<later>\s*\+|\s*-?\s*or[- ]later|\s+or\s+later(?:\s+version)?)?"
     r"(?P<only>\s*-?\s*only)?"
-    r"(?:\s*\([al]?gpl[- ]?v?[123.]*\+?\))?$", re.I)
+    r"(?:\s*\([al]?gpl[- ]?v?[123.]*\+?\))?$", re.IGNORECASE)
 _MAX_NAME_CHARS = 100        # longer values are license texts or notices
 
 
@@ -131,7 +131,7 @@ def _normalize_name(name: str) -> str:
     if exact:
         return exact
     m = _GNU_RE.match(re.sub(r"\s+", " ", re.sub(r"^the\s+", "", name,
-                                                  flags=re.I)))
+                                                  flags=re.IGNORECASE)))
     if m:
         abbr = (m["abbr"] or "").lower()
         kind = (m["kind"] or "").lower()

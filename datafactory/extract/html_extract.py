@@ -33,11 +33,11 @@ NEUTRAL_TAGS = {"nav", "footer", "header", "aside", "menu", "menubar"}
 POSITIVE_HINTS = re.compile(
     r"(article|content|main|post|entry|body|docs?|documentation|tutorial|"
     r"guide|reference|manual|markdown|prose|text|story|lesson|example|"
-    r"answer|question|description)", re.I)
+    r"answer|question|description)", re.IGNORECASE)
 NEGATIVE_HINTS = re.compile(
     r"(comment|sidebar|side-bar|menu|nav|footer|header|banner|promo|advert|"
     r"share|social|related|recommend|popup|modal|cookie|subscribe|newsletter|"
-    r"breadcrumb|pagination|widget|toolbar|meta|copyright|license-note)", re.I)
+    r"breadcrumb|pagination|widget|toolbar|meta|copyright|license-note)", re.IGNORECASE)
 
 _TAG_BLOCK = {"p", "div", "section", "article", "li", "tr", "br", "h1", "h2",
               "h3", "h4", "h5", "h6", "pre", "blockquote", "table", "ul", "ol",
@@ -55,7 +55,7 @@ class HtmlExtraction:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
-def _try_trafilatura(html: str, url: str) -> "HtmlExtraction | None":
+def _try_trafilatura(html: str, url: str) -> HtmlExtraction | None:
     """Trafilatura path: markdown output incl. code blocks; None on any
     failure so the caller falls back to readability-lite."""
     if _trafilatura is None:  # pragma: no cover

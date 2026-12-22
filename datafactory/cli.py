@@ -328,8 +328,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 def cmd_validate(args: argparse.Namespace) -> int:
     """Validate a JSONL dataset against the record schemas (independent)."""
-    from .schemas import SCHEMA_VERSION, validate_export_set
     from .records import record_from_json
+    from .schemas import SCHEMA_VERSION, validate_export_set
     path = Path(args.input)
     if not path.exists():
         print(f"error: {path} does not exist", file=sys.stderr)

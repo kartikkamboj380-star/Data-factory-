@@ -9,11 +9,16 @@ unreachable from the current environment.
 from __future__ import annotations
 
 import logging
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 from ...collect.archive import CommonCrawlClient
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider, topic_keywords)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SourceProvider,
+    register_provider,
+    topic_keywords,
+)
 
 log = logging.getLogger("datafactory.provider.archive")
 

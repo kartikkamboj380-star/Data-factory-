@@ -65,7 +65,7 @@ SITE = {
 class _Handler(BaseHTTPRequestHandler):
     port = 0
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         if self.path in SITE:
             ctype, body_t = SITE[self.path]
             body = body_t.format(port=self.port).encode()

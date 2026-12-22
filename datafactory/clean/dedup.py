@@ -11,7 +11,7 @@ import random
 import re
 from collections.abc import Collection
 
-_WORD_RE = re.compile(r"[a-z0-9+#]+", re.I)
+_WORD_RE = re.compile(r"[a-z0-9+#]+", re.IGNORECASE)
 
 
 def normalize_for_dedup(text: str) -> str:

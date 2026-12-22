@@ -11,8 +11,8 @@ import json
 
 from datafactory.agent.orchestrator import Orchestrator
 from datafactory.config import Config, NetworkConfig
-from datafactory.storage import JobState, stage_record_count
 from datafactory.records import Stage
+from datafactory.storage import JobState, stage_record_count
 
 
 def _cfg(workdir: str, target: str = "50 MB") -> Config:

@@ -119,7 +119,7 @@ class Record:
             basis = f"{self.source_url}\n{self.title}\n{self.text}"
         return sha256_text(basis)[:24]
 
-    def finalize(self) -> "Record":
+    def finalize(self) -> Record:
         if not self.id:
             self.id = self.compute_id()
         if not self.collected_at:
@@ -141,7 +141,7 @@ class Record:
         return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Record":
+    def from_dict(cls, d: dict[str, Any]) -> Record:
         known = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in d.items() if k in known})
 

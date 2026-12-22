@@ -140,10 +140,10 @@ class AsyncFetcher:
         if self._owns_client:
             await self.client.aclose()
 
-    async def __aenter__(self) -> "AsyncFetcher":
+    async def __aenter__(self) -> AsyncFetcher:
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         await self.close()
 
     def _backoff_delay(self, attempt: int) -> float:

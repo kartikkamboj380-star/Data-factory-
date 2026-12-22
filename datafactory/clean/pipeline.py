@@ -15,22 +15,24 @@ The pipeline is pure CPU + sqlite — no network, no LLM required.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Iterable
 
 from ..config import QualityConfig
 from ..discovery.reference_sources import CURATED_PROVIDERS
 from ..extract.structuring import FENCE_TAGS, structure_records
 from ..quality.code_verify import scan_and_redact_secrets
-from ..quality.content_analysis import (danger_scan,
-                                        is_navigation_or_marketing,
-                                        detect_code_language,
-                                        detect_prose_language)
+from ..quality.content_analysis import (
+    danger_scan,
+    detect_code_language,
+    detect_prose_language,
+    is_navigation_or_marketing,
+)
 from ..records import Record
 from ..storage.chunkstore import DedupIndex
 from . import quality_checks as qc
-from .quality_checks import stale_python2_scan
 from .dedup import MinHasher, exact_key, task_key
+from .quality_checks import stale_python2_scan
 
 log = logging.getLogger("datafactory.clean")
 

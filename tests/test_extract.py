@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from datafactory.discovery.base import RawItem
-from datafactory.extract import extract_records_from_raw, extract_main_content
+from datafactory.extract import extract_main_content, extract_records_from_raw
 from datafactory.extract.structured_extract import extract_json_ld
 
 HTML = """<!doctype html><html><head><title>My Page</title>

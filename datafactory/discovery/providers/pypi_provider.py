@@ -15,16 +15,22 @@ import json
 import logging
 import random
 import re
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 from ...licensing import normalize_license
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider, relevance_score, topic_keywords)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SourceProvider,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+)
 
 log = logging.getLogger("datafactory.provider.pypi")
 
 SIMPLE_INDEX = "https://pypi.org/simple/"
-_LINK_RE = re.compile(rb'<a\s[^>]*>([^<]+)</a>', re.I)
+_LINK_RE = re.compile(rb'<a\s[^>]*>([^<]+)</a>', re.IGNORECASE)
 _MAX_INDEX_BYTES = 400 * 1024 * 1024  # safety cap while streaming the index
 
 

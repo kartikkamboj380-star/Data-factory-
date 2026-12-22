@@ -10,8 +10,9 @@ from __future__ import annotations
 import abc
 import logging
 import re
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable
+from typing import Any
 
 from ..util import keyword_pattern
 
@@ -117,20 +118,22 @@ def available_providers() -> list[dict[str, str]]:
 def load_all_providers() -> None:
     """Import built-in provider modules so they self-register."""
     from .providers import (  # noqa: F401  (import for side effect)
-        archive_provider, docs_crawl_provider, ecosystems_provider,
-        github_provider, gitlab_provider, huggingface_provider,
-        local_provider, npm_provider, pypi_provider, reference_provider,
+        archive_provider,
+        docs_crawl_provider,
+        ecosystems_provider,
+        github_provider,
+        gitlab_provider,
+        huggingface_provider,
+        local_provider,
+        npm_provider,
+        pypi_provider,
+        reference_provider,
         web_provider,
     )
 
 
 # ------------------------------------------------------------- topic utilities
-_STOPWORDS = set("""a an and are as at be by for from has have how in is it its
-of on or that the their there these this to was we were what when where which
-who will with you your create make build new best top about into over under
-dataset data set please i want need containing contains including include
-includes beginner advanced intermediate knowledge source sources similar
-various different many much more most such same via per""".split())
+_STOPWORDS = set(["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "how", "in", "is", "it", "its", "of", "on", "or", "that", "the", "their", "there", "these", "this", "to", "was", "we", "were", "what", "when", "where", "which", "who", "will", "with", "you", "your", "create", "make", "build", "new", "best", "top", "about", "into", "over", "under", "dataset", "data", "set", "please", "i", "want", "need", "containing", "contains", "including", "include", "includes", "beginner", "advanced", "intermediate", "knowledge", "source", "sources", "similar", "various", "different", "many", "much", "more", "most", "such", "same", "via", "per"])
 
 _LANGUAGE_KEYWORDS: dict[str, list[str]] = {
     "python": ["python", "py", "django", "flask", "numpy", "pandas"],

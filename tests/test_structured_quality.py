@@ -7,19 +7,26 @@ import json
 
 import pytest
 
+from datafactory.extract.structuring import (
+    derive_topic_label,
+    estimate_difficulty,
+    structure_records,
+)
+from datafactory.quality.code_verify import (
+    check_python_syntax,
+    detect_code_language,
+    run_python_sandbox,
+    verify_code_record,
+)
+from datafactory.quality.policy import policy_from_config
 from datafactory.records import Record
-from datafactory.schemas import (validate_record,
-                                 validate_export_set, to_chat_messages,
-                                 to_instruction_io, known_record_types)
-from datafactory.quality.policy import (policy_from_config)
-from datafactory.quality.code_verify import (check_python_syntax,
-                                             detect_code_language,
-                                             run_python_sandbox,
-                                             verify_code_record)
-from datafactory.extract.structuring import (structure_records,
-                                             derive_topic_label,
-                                             estimate_difficulty)
-
+from datafactory.schemas import (
+    known_record_types,
+    to_chat_messages,
+    to_instruction_io,
+    validate_export_set,
+    validate_record,
+)
 
 # ---------------------------------------------------------- structuring
 TUTORIAL = """# Linked List Basics
@@ -252,8 +259,8 @@ def test_metrics_invariants(tmp_path):
 
 
 def test_metrics_reconcile_and_atomic_write(tmp_path):
-    from datafactory.report.metrics import Metrics
     from datafactory.export.writers import make_writer
+    from datafactory.report.metrics import Metrics
     out = tmp_path / "export"
     w = make_writer("jsonl", out, "data", 10_000_000)
     for i in range(7):
@@ -272,8 +279,9 @@ def test_metrics_reconcile_and_atomic_write(tmp_path):
 
 # ------------------------------------------------------ archive safety
 def test_tar_path_traversal_rejected(tmp_path):
-    import tarfile as tf_
     import io as io_
+    import tarfile as tf_
+
     from datafactory.collect.archive_safe import extract_tar_safe
     buf = io_.BytesIO()
     with tf_.open(fileobj=buf, mode="w:gz") as tf:
@@ -290,8 +298,9 @@ def test_tar_path_traversal_rejected(tmp_path):
 
 
 def test_tar_symlink_rejected(tmp_path):
-    import tarfile as tf_
     import io as io_
+    import tarfile as tf_
+
     from datafactory.collect.archive_safe import extract_tar_safe
     buf = io_.BytesIO()
     with tf_.open(fileobj=buf, mode="w:gz") as tf:
@@ -308,6 +317,7 @@ def test_tar_symlink_rejected(tmp_path):
 
 def test_download_stream_checksum_mismatch(tmp_path, local_site):
     import httpx
+
     from datafactory.collect.archive_safe import download_stream
 
     async def go():
@@ -323,8 +333,10 @@ def test_download_stream_checksum_mismatch(tmp_path, local_site):
 
 
 def test_download_stream_ok(tmp_path, local_site):
-    import httpx
     import asyncio
+
+    import httpx
+
     from datafactory.collect.archive_safe import download_stream
 
     async def go():
@@ -377,6 +389,7 @@ def test_benchmark_runs_and_counts_agree():
 # ------------------------------------------------------ retention
 def test_retention_deletes_stages_after_success(local_site, tmp_path):
     import asyncio
+
     from datafactory.agent.orchestrator import Orchestrator
     from datafactory.config import Config, NetworkConfig
     from datafactory.records import Stage

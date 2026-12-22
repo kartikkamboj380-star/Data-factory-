@@ -10,11 +10,13 @@ import json
 
 import pytest
 
-from datafactory.integrations import (IntegrationUnavailable,
-                                      datatrove_available,
-                                      datatrove_read_jsonl,
-                                      duckdb_available,
-                                      duckdb_quality_report)
+from datafactory.integrations import (
+    IntegrationUnavailable,
+    datatrove_available,
+    datatrove_read_jsonl,
+    duckdb_available,
+    duckdb_quality_report,
+)
 
 
 @pytest.fixture(scope="module")

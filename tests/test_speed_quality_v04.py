@@ -9,18 +9,18 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-
 from datafactory.clean.dedup import exact_key
 from datafactory.clean.pipeline import CleanPipeline
 from datafactory.config import Config, QualityConfig
-from datafactory.extract.structuring import (derive_topic_label,
-                                             structure_records)
-from datafactory.quality.content_analysis import (chunk_completeness,
-                                                  classify_difficulty,
-                                                  detect_prose_language,
-                                                  registrable_domain,
-                                                  trim_incomplete)
+from datafactory.extract.structuring import derive_topic_label, structure_records
 from datafactory.quality.code_verify import scan_and_redact_secrets
+from datafactory.quality.content_analysis import (
+    chunk_completeness,
+    classify_difficulty,
+    detect_prose_language,
+    registrable_domain,
+    trim_incomplete,
+)
 from datafactory.quality.verifier import Verifier
 from datafactory.records import Record
 from datafactory.storage.chunkstore import DedupIndex
@@ -294,10 +294,11 @@ def test_i10_exact_and_near_dup_deterministic(tmp_path):
 def test_i11_export_budget_is_hard_cap(tmp_path):
     """A record that would exceed the budget must not be written."""
     import asyncio as _asyncio
-    from datafactory.storage import StageWriter, stage_dir
-    from datafactory.records import Stage
+
     from datafactory.agent.orchestrator import Orchestrator
     from datafactory.agent.planner import build_plan
+    from datafactory.records import Stage
+    from datafactory.storage import StageWriter, stage_dir
 
     cfg = Config()
     cfg.workdir = str(tmp_path / "w")
@@ -384,9 +385,10 @@ def test_i13_resume_does_not_duplicate(tmp_path):
 # ---- I.14: a failed provider must not stop other providers -----------------
 def test_i14_provider_failure_isolation():
     import asyncio
-    from datafactory.discovery.base import DiscoveryContext, RawItem
+
     from datafactory.collect.fetcher import AsyncFetcher
     from datafactory.config import NetworkConfig
+    from datafactory.discovery.base import DiscoveryContext, RawItem
 
     class ExplodingProvider:
         name = "exploding"

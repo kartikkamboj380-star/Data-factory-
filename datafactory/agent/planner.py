@@ -20,42 +20,42 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import Config
-from ..util import parse_size
 from ..discovery.base import topic_keywords
 from ..discovery.reference_sources import matching_sources
+from ..util import parse_size
 
 _SIZE_RE = re.compile(
-    r"(\d+(?:[.,]\d+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b", re.I)
+    r"(\d+(?:[.,]\d+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b", re.IGNORECASE)
 
 _TYPE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("gk", re.compile(r"\b(gk|general knowledge|world knowledge|"
-                      r"facts? (dataset|corpus)|trivia)\b", re.I)),
+                      r"facts? (dataset|corpus)|trivia)\b", re.IGNORECASE)),
     ("qa", re.compile(r"\b(question[s]?[ -]answers?|q&a|quiz|faq|"
-                      r"questions and answers)\b", re.I)),
+                      r"questions and answers)\b", re.IGNORECASE)),
     ("instruction", re.compile(r"\b(instruction(s)?[ -]following|"
                                r"instruct(g|ion)?|prompts?|finetun(e|ing)|"
-                               r"fine[- ]tuning)\b", re.I)),
+                               r"fine[- ]tuning)\b", re.IGNORECASE)),
     ("conversational", re.compile(r"\b(conversation(s|al)?|dialog(ue)?|"
-                                  r"chat(ting)?)\b", re.I)),
+                                  r"chat(ting)?)\b", re.IGNORECASE)),
     ("reasoning", re.compile(r"\b(reasoning|chain[ -]of[ -]thought|"
-                             r"step[ -]by[ -]step|logic(al)?)\b", re.I)),
+                             r"step[ -]by[ -]step|logic(al)?)\b", re.IGNORECASE)),
     ("educational", re.compile(r"\b(educat(e|ion|ional)|tutorial(s)?|"
                                r"course(s)?|lesson(s)?|curriculum|learn(ing)?)\b",
-                               re.I)),
+                               re.IGNORECASE)),
     ("math_science", re.compile(r"\b(math(s|ematics)?|physics|chemistry|"
                                 r"biology|scientific|algebra|calculus|"
-                                r"geometry|statistics)\b", re.I)),
+                                r"geometry|statistics)\b", re.IGNORECASE)),
     ("technical_docs", re.compile(r"\b(documentation|docs|api reference|"
-                                  r"manual|handbook|specification)s?\b", re.I)),
+                                  r"manual|handbook|specification)s?\b", re.IGNORECASE)),
     ("programming", re.compile(r"\b(programm(ing|er)|cod(e|ing)|software|"
                                r"developer|source code|snippet(s)?|"
-                               r"development)\b", re.I)),
+                               r"development)\b", re.IGNORECASE)),
 ]
 
 _LANG_RE = re.compile(
     r"(?<![\w])(python|javascript|typescript|c#|csharp|c\+\+|cpp|java|"
     r"golang|rust|ruby|php|swift|kotlin|scala|sql|html|css|perl|r|matlab|"
-    r"\.net|dotnet|node(?:\.js)?|react|django|flutter)(?![\w+#])", re.I)
+    r"\.net|dotnet|node(?:\.js)?|react|django|flutter)(?![\w+#])", re.IGNORECASE)
 
 # natural (human) language scope: "in Hindi and English", "multilingual", ...
 _NATLANG_MAP = {"hindi": "hi", "english": "en", "bengali": "bn",
@@ -66,13 +66,13 @@ _NATLANG_MAP = {"hindi": "hi", "english": "en", "bengali": "bn",
                 "gujarati": "gu", "kannada": "kn", "malayalam": "ml",
                 "punjabi": "pa", "odia": "or", "assamese": "as"}
 _NATLANG_RE = re.compile(
-    r"\b(" + "|".join(_NATLANG_MAP) + r")\b", re.I)
+    r"\b(" + "|".join(_NATLANG_MAP) + r")\b", re.IGNORECASE)
 _ANY_LANGUAGE_RE = re.compile(
-    r"\b(multi-?lingual|(all|any) (natural )?languages?)\b", re.I)
+    r"\b(multi-?lingual|(all|any) (natural )?languages?)\b", re.IGNORECASE)
 _ENGLISH_REQUEST_RE = re.compile(
-    r"\b(create|make|build|collect|generate|gather|prepare|get|give)\b", re.I)
+    r"\b(create|make|build|collect|generate|gather|prepare|get|give)\b", re.IGNORECASE)
 _INDIAN_CONTEXT_RE = re.compile(
-    r"\b(india(n)?|bharat|indian gk|hindustan)\b", re.I)
+    r"\b(india(n)?|bharat|indian gk|hindustan)\b", re.IGNORECASE)
 
 # package registries only make sense for their own ecosystems
 _REGISTRY_LANGUAGES = {"pypi": {"python"}, "npm": {"javascript", "typescript",
@@ -83,7 +83,7 @@ _REGISTRY_LANGUAGES = {"pypi": {"python"}, "npm": {"javascript", "typescript",
 # asking for one of these makes package pages wanted, not just filler
 _PACKAGES_WANTED_RE = re.compile(
     r"\b(packages?|librar(y|ies)|apis?|sdks?|frameworks?|ecosystem|pypi|"
-    r"npm|crates?|nuget|maven)\b", re.I)
+    r"npm|crates?|nuget|maven)\b", re.IGNORECASE)
 
 _PROVIDER_BY_TYPE: dict[str, list[str]] = {
     "programming": ["github", "gitlab", "pypi", "npm", "crates", "nuget",
@@ -161,7 +161,7 @@ class Plan:
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Plan":
+    def from_dict(cls, d: dict[str, Any]) -> Plan:
         providers = [ProviderPlan(**p) for p in d.get("providers", [])]
         return cls(
             instruction=d.get("instruction", ""),
