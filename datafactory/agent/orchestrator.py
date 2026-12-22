@@ -39,6 +39,7 @@ from ..export.manifest import build_manifest, write_manifest
 from ..export.writers import make_writer
 from ..extract import extract_records_from_raw
 from ..quality import Verifier, admission_check, policy_from_config
+from ..quality.language import LANGUAGE_SCRIPT
 from ..records import Record, Stage
 from ..report.metrics import Metrics
 from ..storage.cache import ContentAddressedCache
@@ -180,19 +181,9 @@ class Orchestrator:
                  if c.strip()]
         if not codes:
             return
-        script_map = {"en": "latin", "es": "latin", "fr": "latin",
-                      "de": "latin", "pt": "latin", "it": "latin",
-                      "hi": "devanagari", "mr": "devanagari", "ne": "devanagari",
-                      "bn": "bengali", "ar": "arabic", "ur": "arabic",
-                      "fa": "arabic", "ru": "cyrillic", "uk": "cyrillic",
-                      "zh": "cjk", "ja": "cjk", "ko": "cjk"}
-        scripts = []
-        for code in codes:
-            for prefix, script in script_map.items():
-                if code == prefix or code.startswith(prefix + "-"):
-                    scripts.append(script)
-                    break
-        scripts = list(dict.fromkeys(scripts))
+        scripts = list(dict.fromkeys(
+            LANGUAGE_SCRIPT[code.split("-")[0]] for code in codes
+            if code.split("-")[0] in LANGUAGE_SCRIPT))
         if scripts:
             self.cfg.quality.languages_allowed = scripts
 
@@ -354,7 +345,9 @@ class Orchestrator:
                 min_relevance=cfg.quality.min_relevance,
                 record_types=getattr(self.plan, "record_types", []),
                 difficulty=getattr(self.plan, "difficulty", ""),
-                topic_language=getattr(self.plan, "language", ""))
+                topic_language=getattr(self.plan, "language", ""),
+                natural_languages=(getattr(self.plan, "languages", "")
+                                   or "").split(","))
         if self._verifier is None:
             self._verifier = Verifier(cfg.quality,
                                       self.workdir / "verification.sqlite")

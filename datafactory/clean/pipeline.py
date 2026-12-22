@@ -23,7 +23,8 @@ from ..extract.structuring import structure_records
 from ..quality.code_verify import scan_and_redact_secrets
 from ..quality.content_analysis import (danger_scan,
                                         is_navigation_or_marketing,
-                                        detect_code_language)
+                                        detect_code_language,
+                                        detect_prose_language)
 from ..records import Record
 from ..storage.chunkstore import DedupIndex
 from . import quality_checks as qc
@@ -48,8 +49,13 @@ class CleanPipeline:
                  min_relevance: float = 0.0,
                  record_types: list[str] | None = None,
                  difficulty: str = "",
-                 topic_language: str = ""):
+                 topic_language: str = "",
+                 natural_languages: list[str] | None = None):
         self.cfg = cfg
+        # requested natural languages (ISO 639-1); empty = any
+        self.natural_languages = {
+            code.strip().lower().split("-")[0]
+            for code in (natural_languages or []) if code.strip()}
         self.index = index
         self.keywords = topic_keywords or []
         self.min_relevance = min_relevance
@@ -110,6 +116,7 @@ class CleanPipeline:
         qc.check_prompt_injection(rec.text, res)
         if self.cfg.enable_contradiction_check:
             qc.check_contradiction(rec.text, res)
+        self._label_language(rec, res)
         if not res.ok:
             self._reject(rec, out, res.reasons, res)
             return
@@ -195,6 +202,16 @@ class CleanPipeline:
             out.rejected.append((rec, ["duplicate_task_content"]))
             out.add_stat("reject:duplicate_task_content")
             out.add_stat("rejected")
+
+    def _label_language(self, rec: Record, res: qc.CheckResult) -> None:
+        """Record the text's natural language; reject a confident mismatch."""
+        lang, conf = detect_prose_language(rec.text)
+        rec.language = "" if lang == "unknown" else lang
+        rec.checks["language_evidence"] = {
+            "prose_language": lang or "none", "confidence": conf}
+        if (self.natural_languages and rec.language and conf >= 0.6
+                and rec.language not in self.natural_languages):
+            res.fail("natural_language_mismatch")
 
     def _route_languages(self, children: list[Record],
                          out: CleanResult

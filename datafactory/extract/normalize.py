@@ -74,7 +74,11 @@ def extract_records_from_raw(item: RawItem, topic: str = "",
         rec.verdict_reasons.append(f"extraction_error:{type(exc).__name__}")
         return [rec]
     out: list[Record] = []
+    repo_language = str(item.meta.get("language") or "")
     for rec in records:
+        if repo_language:
+            # a repository's *programming* language, not the text's language
+            rec.extraction.setdefault("repo_language", repo_language)
         out.extend(split_record(rec, max_chunk_chars))
     return out
 
@@ -194,7 +198,6 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
         rec.title = (rec.title or extraction.title)[:500]
         rec.content_type = "markdown" if "```" in text else "text"
         rec.topic = topic
-        rec.language = _guess_language(item)
         rec.extracted_at = now_iso()
         rec.extraction = {
             **extraction.meta,
@@ -250,11 +253,3 @@ def _json_api_record(item: RawItem, fields: dict[str, Any],
         **({"extra": fields.get("extra", {})} if fields.get("extra") else {}),
     }
     return rec.finalize()
-
-
-def _guess_language(item: RawItem) -> str:
-    meta = item.meta or {}
-    lang = meta.get("language")
-    if isinstance(lang, str) and lang:
-        return lang.lower()
-    return "en"

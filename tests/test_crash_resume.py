@@ -69,7 +69,7 @@ def _run(args: list[str], kill_after: int = 0) -> int:
     else:
         cmd = [sys.executable, "-m", "datafactory.cli", *args]
     return subprocess.run(cmd, env=env, capture_output=True,
-                          timeout=300).returncode
+                          timeout=300, check=False).returncode
 
 
 def _exported_urls(workdir: Path) -> list[str]:

@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .language import detect_language
+
 # ----------------------------------------------------------------- generic
 GENERIC_HEADINGS = {
     "contents", "overview", "usage", "installation", "installing",
@@ -99,29 +101,6 @@ _ADVANCED_HINTS = (
     "design pattern", "solid principles", "concurrency", "transactions",
     "index tuning", "query planner", "reflection", "caching strategy")
 
-# ------------------------------------------------------------ prose language
-_SCRIPT_RANGES = (
-    ("zh", re.compile(r"[\u4e00-\u9fff]")),
-    ("ja", re.compile(r"[\u3040-\u30ff]")),
-    ("ko", re.compile(r"[\uac00-\ud7af]")),
-    ("hi", re.compile(r"[\u0900-\u097f]")),
-    ("ar", re.compile(r"[\u0600-\u06ff]")),
-    ("ru", re.compile(r"[\u0400-\u04ff]")),
-    ("bn", re.compile(r"[\u0980-\u09ff]")),
-    ("ur", re.compile(r"[\u0750-\u077f\uFB50-\uFDFF]")),
-    ("he", re.compile(r"[\u0590-\u05ff]")),
-    ("el", re.compile(r"[\u0370-\u03ff]")),
-)
-_EN_STOPWORDS = frozenset(
-    "the be to of and a in that have i it for not on with he as you do at "
-    "this but his by from they we say her she or an will my one all would "
-    "there their what so up out if about who get which go me when make can "
-    "like time no just him know take people into year your good some could "
-    "them see other than then now look only come its over think also back "
-    "after use two how our work first well way even new want because any "
-    "these give day most us is are was were been has had".split())
-
-
 def detect_code_language(text: str, declared: str = ""
                          ) -> tuple[str, float]:
     """Content-based code-language detection with confidence.
@@ -162,32 +141,8 @@ def detect_code_language(text: str, declared: str = ""
 
 
 def detect_prose_language(text: str) -> tuple[str, float]:
-    """Script/stopword prose-language guess with honest uncertainty.
-
-    Non-Latin scripts are detected reliably.  For Latin-script text the
-    English-stopword ratio distinguishes English from unknown-other-Latin
-    languages without a model; below 30% coverage the result is "unknown"
-    rather than a guess.
-    """
-    sample = (text or "")[:4000]
-    if not sample.strip():
-        return "", 0.0
-    letters = [c for c in sample if c.isalpha()]
-    if not letters:
-        return "", 0.0
-    for lang, rx in _SCRIPT_RANGES:
-        hits = len(rx.findall(sample))
-        if hits >= max(3, len(letters) * 0.15):
-            return lang, min(1.0, 0.6 + hits / max(1, len(sample)) * 8)
-    words = re.findall(r"[a-z]+", sample.lower())
-    if len(words) < 12:
-        return "", 0.0
-    cover = sum(1 for w in words if w in _EN_STOPWORDS) / len(words)
-    # 0.22 calibrated on a real 470-record export: clearly-English technical
-    # prose sits at >= 0.22; link-heavy fragments stay honestly "unknown"
-    if cover >= 0.22:
-        return "en", round(min(1.0, cover * 1.6), 2)
-    return "unknown", round(cover, 2)
+    """Natural language of the prose (see :mod:`.language`)."""
+    return detect_language(text)
 
 
 def is_navigation_or_marketing(text: str) -> tuple[bool, str]:

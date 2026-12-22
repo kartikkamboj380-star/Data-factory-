@@ -14,6 +14,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..quality.language import LANGUAGE_SCRIPT, dominant_script
+
 
 REPLACEMENT_CHAR = "�"
 
@@ -167,35 +169,20 @@ def check_relevance(text: str, keywords: list[str],
 
 
 def check_language(text: str, allowed: list[str], res: CheckResult) -> CheckResult:
-    """Script-based language gate (config-driven; empty = allow all)."""
+    """Script-based language gate (config-driven; empty = allow all).
+
+    ``allowed`` holds script names ("latin", "devanagari", ...) or language
+    codes; code and URLs are ignored when finding the text's script.
+    """
     if not allowed:
         return res
-    sample = text[:4000]
-    scripts = Counter()
-    for ch in sample:
-        if not ch.isalpha():
-            continue
-        try:
-            name = unicodedata.name(ch)
-        except ValueError:
-            continue
-        if "LATIN" in name:
-            scripts["latin"] += 1
-        elif "CYRILLIC" in name:
-            scripts["cyrillic"] += 1
-        elif "CJK" in name or "HIRAGANA" in name or "KANA" in name:
-            scripts["cjk"] += 1
-        elif "ARABIC" in name:
-            scripts["arabic"] += 1
-        elif "DEVANAGARI" in name:
-            scripts["devanagari"] += 1
-    if not scripts:
+    script = dominant_script(text)
+    if not script:
         return res
-    dominant = scripts.most_common(1)[0][0]
-    res.meta["dominant_script"] = dominant
-    allowed_set = {a.lower() for a in allowed}
-    if dominant not in allowed_set and not any(
-            a.startswith(dominant[:3]) for a in allowed_set):
+    res.meta["dominant_script"] = script
+    allowed_scripts = {LANGUAGE_SCRIPT.get(a.lower(), a.lower())
+                       for a in allowed}
+    if script not in allowed_scripts:
         res.fail("language_not_allowed")
     return res
 
