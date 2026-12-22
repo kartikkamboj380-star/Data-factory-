@@ -304,13 +304,13 @@ def test_i11_export_budget_is_hard_cap(tmp_path):
     cfg.quality_profile = "balanced"
     cfg.export.allow_overshoot = False
     plan = build_plan("Create a Python programming dataset", cfg)
-    plan.target_bytes = 2500         # admits ~2 records of this size
-    plan.target_size = "2500 B"
+    plan.target_bytes = 60_000       # ~40 of the 60 records fit
+    plan.target_size = "60000 B"
     orch = Orchestrator(cfg, "Create a Python programming dataset",
                         plan=plan)
     try:
         w = StageWriter(stage_dir(orch.workdir, Stage.VERIFIED), 64 << 20)
-        for i in range(8):
+        for i in range(60):
             w.write_record(_mk(f"record {i} " + "payload text " * 30,
                                source_url="https://pypi.org/pypi/x/json",
                                source_provider="pypi", source_id="x",
@@ -328,7 +328,9 @@ def test_i11_export_budget_is_hard_cap(tmp_path):
     assert result["records_exported"] >= 1
     assert result["budget_exhausted"] is True
     assert result["budget_skipped_records"] >= 1
-    assert result["target_reached"] is True   # cap = requested size delivered
+    # within the documented 3% tolerance of the requested size
+    assert size >= 0.97 * plan.target_bytes
+    assert result["target_reached"] is True
 
 
 # ---- I.12: counters reconcile including parent/child expansion -------------

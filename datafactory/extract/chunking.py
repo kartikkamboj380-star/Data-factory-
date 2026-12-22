@@ -1,0 +1,184 @@
+"""Heading-aware splitting of cleaned markdown documents.
+
+A document is parsed into sections (heading path + blocks).  Fenced code
+blocks are atomic, so no split ever cuts code.  Oversized sections are split
+between blocks (long lists and paragraphs at line or sentence boundaries), and
+sections that teach nothing (license, changelog, sponsor and link-list
+sections) can be recognised and dropped with a reason.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+CHUNK_MAX_CHARS = 4000
+CHUNK_MIN_CHARS = 120
+
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
+_SETEXT_RE = re.compile(r"^ {0,3}(=+|-{2,})\s*$")
+_LINK_RE = re.compile(
+    r"\]\([^)\s]+[^)]*\)|\]\[[^\]]*\]|<a\s[^>]*href=|"
+    r"(?<![(<\"'\[])\bhttps?://|(?<![\w/.])www\.")
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?\u3002\u0964])\s+")
+
+# headings whose sections are project housekeeping, not teaching material
+_BOILERPLATE_HEADINGS = frozenset({
+    "acknowledgement", "acknowledgements", "acknowledgment",
+    "acknowledgments", "author", "authors", "backers", "badges",
+    "change log", "changelog", "changes", "code of conduct", "community",
+    "contact", "contents", "contribute", "contributing", "contribution",
+    "contributions", "contributors", "copyright", "credits", "donate",
+    "donations", "how to contribute", "licence", "license", "licensing",
+    "related projects", "release notes", "releases", "security policy",
+    "similar projects", "sponsor", "sponsoring", "sponsors",
+    "star history", "stargazers", "support the project",
+    "table of contents", "toc", "version history",
+})
+
+
+@dataclass
+class Block:
+    """One paragraph/list/table, or one fenced code block."""
+
+    kind: str                 # "prose" | "code"
+    text: str                 # source lines (code blocks keep their fences)
+    lang: str = ""
+    code: str = ""            # code without fences
+
+
+@dataclass
+class Section:
+    level: int                # 0 for text before the first heading
+    path: tuple[str, ...]     # heading titles, outermost first
+    blocks: list[Block] = field(default_factory=list)
+
+    @property
+    def heading(self) -> str:
+        return self.path[-1] if self.path else ""
+
+    def text(self, include_heading: bool = True) -> str:
+        parts = [b.text for b in self.blocks]
+        if include_heading and self.heading:
+            parts.insert(0, f"{'#' * self.level} {self.heading}")
+        return "\n\n".join(parts)
+
+
+def _plain_heading(title: str) -> str:
+    title = re.sub(r"<[^>]+>", "", title)
+    title = re.sub(r"!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", title)
+    return re.sub(r"[*_`]{1,3}", "", title).strip()
+
+
+def split_sections(text: str) -> list[Section]:
+    """Parse markdown into sections of blocks, keeping the heading path."""
+    sections = [Section(0, ())]
+    stack: list[tuple[int, str]] = []
+    paragraph: list[str] = []
+    lines = text.split("\n")
+
+    def end_paragraph() -> None:
+        if paragraph:
+            block = "\n".join(paragraph).strip("\n")
+            if block.strip():
+                sections[-1].blocks.append(Block("prose", block))
+            paragraph.clear()
+
+    def open_section(level: int, title: str) -> None:
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        stack.append((level, _plain_heading(title)))
+        sections.append(Section(level, tuple(t for _, t in stack)))
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        fence = _FENCE_RE.match(line)
+        if fence:
+            end_paragraph()
+            marker = fence.group(1)
+            j = i + 1
+            while j < len(lines):
+                closing = lines[j].strip()
+                if closing.startswith(marker) and not closing.strip(marker[0]):
+                    break
+                j += 1
+            sections[-1].blocks.append(Block(
+                "code", "\n".join(lines[i:j + 1]), fence.group(2),
+                "\n".join(lines[i + 1:j])))
+            i = j + 1
+            continue
+        heading = _HEADING_RE.match(line)
+        if heading and _plain_heading(heading.group(2)):
+            end_paragraph()
+            open_section(len(heading.group(1)), heading.group(2))
+        elif (len(paragraph) == 1 and _SETEXT_RE.match(line)
+                and not paragraph[0].lstrip().startswith(("-", "*", "|", ">"))):
+            title = paragraph.pop()
+            open_section(1 if "=" in line else 2, title)
+        elif not line.strip():
+            end_paragraph()
+        else:
+            paragraph.append(line)
+        i += 1
+    end_paragraph()
+    return [s for s in sections if s.blocks or s.heading]
+
+
+def is_boilerplate_path(path: tuple[str, ...]) -> bool:
+    """True when the section or one of its parents is project housekeeping."""
+    return any(" ".join(re.findall(r"\w+", title.lower()))
+               in _BOILERPLATE_HEADINGS for title in path)
+
+
+def is_link_list(text: str) -> bool:
+    """Mostly links (tables of contents, "awesome" lists, resource dumps)."""
+    prose = re.sub(r"^ {0,3}(```|~~~).*?^ {0,3}\1", "", text,
+                   flags=re.M | re.S)
+    lines = sum(1 for line in prose.split("\n") if line.strip())
+    links = len(_LINK_RE.findall(prose))
+    return links >= 5 and links >= 0.35 * lines
+
+
+def _split_prose(block: Block, max_chars: int) -> list[Block]:
+    """Split one oversized paragraph/list at line, then sentence, ends."""
+    if "\n" in block.text:
+        units, joiner = block.text.split("\n"), "\n"
+    else:
+        units, joiner = _SENTENCE_END_RE.split(block.text), " "
+    pieces: list[str] = []
+    current = ""
+    for unit in units:
+        if current and len(current) + len(unit) + 1 > max_chars:
+            pieces.append(current)
+            current = unit
+        else:
+            current = f"{current}{joiner}{unit}" if current else unit
+    pieces.append(current)
+    return [Block("prose", p) for p in pieces if p.strip()]
+
+
+def split_blocks(blocks: list[Block], max_chars: int) -> list[list[Block]]:
+    """Group blocks into runs of at most ``max_chars`` (code is never cut)."""
+    units: list[Block] = []
+    for block in blocks:
+        if block.kind == "prose" and len(block.text) > max_chars:
+            units.extend(_split_prose(block, max_chars))
+        else:
+            units.append(block)
+    groups: list[list[Block]] = []
+    size = 0
+    for block in units:
+        if not groups or size + len(block.text) + 2 > max_chars:
+            carried: list[Block] = []
+            # keep "do this:" with the code it introduces
+            if (groups and block.kind == "code" and len(groups[-1]) > 1
+                    and groups[-1][-1].kind == "prose"
+                    and groups[-1][-1].text.rstrip().endswith(":")):
+                carried = [groups[-1].pop()]
+            groups.append(carried)
+            size = sum(len(b.text) + 2 for b in carried)
+        groups[-1].append(block)
+        size += len(block.text) + 2
+    return groups

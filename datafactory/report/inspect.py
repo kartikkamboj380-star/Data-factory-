@@ -20,20 +20,33 @@ from ..util import human_size
 JSON_SUFFIXES = {".jsonl"}
 
 
-def _iter_records(export_dir: Path) -> tuple[list[Record], int]:
+def _record_from_line(line: str) -> tuple[Record, bool]:
+    """(record, is_adapter_row); adapter rows keep their metadata in meta."""
+    row = json.loads(line)
+    if isinstance(row, dict) and "record_type" not in row and "meta" in row:
+        return Record.from_dict({**row["meta"], "text": "adapter row"}), True
+    return record_from_json(line), False
+
+
+def _iter_records(export_dir: Path) -> tuple[list[Record], int, int]:
     records: list[Record] = []
     malformed = 0
-    for path in sorted(export_dir.rglob("*.jsonl")):
+    adapter_rows = 0
+    # top level only: hf/data/ repeats the same records split by source
+    for path in sorted(export_dir.glob("*.jsonl")):
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    records.append(record_from_json(line))
-                except (json.JSONDecodeError, TypeError):
+                    record, is_adapter = _record_from_line(line)
+                except (json.JSONDecodeError, TypeError, AttributeError):
                     malformed += 1
-    return records, malformed
+                    continue
+                records.append(record)
+                adapter_rows += is_adapter
+    return records, malformed, adapter_rows
 
 
 def inspect_export(path: str | Path) -> dict[str, Any]:
@@ -53,7 +66,7 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
             return {"error": f"no export/manifest found under {path}"}
     d = dataset_dirs[0]
 
-    records, malformed = _iter_records(d)
+    records, malformed, adapter_rows = _iter_records(d)
     verdicts = Counter(r.verdict for r in records)
     types = Counter(r.record_type or "document" for r in records)
     topics = Counter((r.topic or "general")[:40] for r in records)
@@ -61,7 +74,8 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
     providers = Counter(r.source_provider or "unknown" for r in records)
     difficulties = Counter(r.difficulty or "unlabeled" for r in records)
     issues = Counter()
-    for r in records:
+    # adapter rows are model-facing views; the schema applies to canonical ones
+    for r in (records if not adapter_rows else []):
         for issue in validate_record(r):
             issues[issue] += 1
 
@@ -81,6 +95,7 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
         "export_dir": str(d),
         "records": len(records),
         "malformed_lines": malformed,
+        "adapter_rows": adapter_rows,
         "verdicts": dict(verdicts.most_common()),
         "record_types": dict(types.most_common()),
         "difficulties": dict(difficulties.most_common()),

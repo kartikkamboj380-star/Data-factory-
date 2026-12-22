@@ -265,13 +265,22 @@ def check_contradiction(text: str, res: CheckResult) -> CheckResult:
     return res
 
 
+# license, contribution and install boilerplate is repeated verbatim by
+# unrelated projects: agreeing on it corroborates nothing
+_BOILERPLATE_SENTENCE_RE = re.compile(
+    r"licen[sc]e|copyright|all rights reserved|warranty|pull requests?|"
+    r"contribut|pip install|npm install|see the|documentation|read ?the ?docs|"
+    r"feel free|please |issue tracker|changelog|code of conduct", re.I)
+
+
 def sentence_facts(text: str) -> list[str]:
-    """Corroboration-worthy sentences: long enough and fact-shaped."""
+    """Corroboration-worthy sentences: long enough, fact-shaped, specific."""
     out = []
     for sent in SENTENCE_RE.findall(text):
         s = re.sub(r"\s+", " ", sent).strip()
-        if 60 <= len(s) <= 400 and re.search(r"\d|[a-z]+ (is|are|was|can)",
-                                             s, re.I):
+        if (60 <= len(s) <= 400
+                and re.search(r"\d|[a-z]+ (is|are|was|can)", s, re.I)
+                and not _BOILERPLATE_SENTENCE_RE.search(s)):
             if sum(ch.isalpha() for ch in s) / max(1, len(s)) > 0.6:
                 out.append(s.lower())
     return out

@@ -38,6 +38,8 @@ class CleanResult:
     kept: list[Record] = field(default_factory=list)
     rejected: list[tuple[Record, list[str]]] = field(default_factory=list)
     stats: dict[str, int] = field(default_factory=dict)
+    # duplicate typed children (logged, not counted: the parent is the unit)
+    dropped: list[Record] = field(default_factory=list)
 
     def add_stat(self, key: str, n: int = 1) -> None:
         self.stats[key] = self.stats.get(key, 0) + n
@@ -71,7 +73,8 @@ class CleanPipeline:
         self.hasher = MinHasher(num_perm=cfg.minhash_num_perm,
                                 bands=cfg.minhash_bands)
         self._seen_exact: set[str] = set()   # in-run exact cache (bounded)
-        self._seen_task: set[str] = set()    # structured task keys (bounded)
+        # structured task key -> id of the record that was kept (bounded)
+        self._seen_task: dict[str, str] = {}
         self._exact_cap = 500_000
 
     # ---------------------------------------------------------------- run
@@ -138,7 +141,15 @@ class CleanPipeline:
             return
 
         # 5) structure into typed children; dedup each on task content
-        children = structure_records(rec)
+        rec.quality_scores.update(res.scores)    # children inherit these
+        children = structure_records(rec,
+                                     chunk_max=self.cfg.chunk_max_chars,
+                                     chunk_min=self.cfg.chunk_min_chars)
+        for reason, n in rec.checks.get("dropped_sections", {}).items():
+            out.add_stat(f"section_dropped:{reason}", n)
+        if not children:
+            self._reject(rec, out, ["no_useful_sections"], res)
+            return
         children, routed = self._route_languages(children, out)
         if not children:
             # every child was another-language content -> reject the PARENT
@@ -181,7 +192,6 @@ class CleanPipeline:
         for child in children:
             if self._child_is_duplicate(child, out):
                 continue
-            rec.quality_scores.update(res.scores)
             if res.scores.get("contradiction"):
                 child.checks["contradiction"] = True
                 child.verdict_reasons.append("internal_numeric_conflict")
@@ -258,9 +268,8 @@ class CleanPipeline:
         """Exact + near dedup on the child's canonical task content."""
         tkey = task_key(child)
         if tkey in self._seen_task:
-            child.duplicate_of = ""
-            out.add_stat("reject:duplicate_task_content")
-            out.add_stat("rejected")
+            self._drop(child, out, self._seen_task[tkey],
+                       "duplicate_task_content")
             return True
         # typed records live in their own namespace: compared with other
         # records, never with the parent document they were cut from
@@ -268,13 +277,21 @@ class CleanPipeline:
             self.index, child.text, child.id,
             threshold=self.cfg.near_dup_threshold, kind="r")
         if dup_id:
-            child.duplicate_of = dup_id
-            out.add_stat("reject:duplicate_near_task")
-            out.add_stat("rejected")
+            self._drop(child, out, dup_id, "duplicate_near_task")
             return True
         if len(self._seen_task) < self._exact_cap:
-            self._seen_task.add(tkey)
+            self._seen_task[tkey] = child.id
         return False
+
+    @staticmethod
+    def _drop(child: Record, out: CleanResult, kept_id: str,
+              reason: str) -> None:
+        """Log a duplicate child with the record that was kept instead."""
+        child.duplicate_of = kept_id
+        child.checks = {**child.checks, "reject_reasons": [reason]}
+        out.dropped.append(child)
+        out.add_stat(f"reject:{reason}")
+        out.add_stat("rejected")
 
     @staticmethod
     def _reject(rec: Record, out: CleanResult, reasons: list[str],

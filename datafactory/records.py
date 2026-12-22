@@ -35,7 +35,9 @@ from typing import Any
 
 from .util import now_iso, sha256_text
 
-SCHEMA_VERSION = "2.0"
+# 2.1 adds the per-dimension ``trust`` object to the export view (additive)
+SCHEMA_VERSION = "2.1"
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"2.0", "2.1"})
 
 
 class Stage(str, Enum):

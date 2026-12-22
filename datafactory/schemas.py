@@ -15,10 +15,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .records import Record
+from .records import SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, Record
 from .util import now_iso
-
-SCHEMA_VERSION = "2.0"
 
 # --------------------------------------------------------------- definitions
 # field spec: {field_name: (required, value_kind)}
@@ -109,7 +107,7 @@ def validate_record(rec: Record) -> list[str]:
         issues.append("schema:empty_content")
     if rec.difficulty and rec.difficulty not in _DIFFICULTIES:
         issues.append("schema:bad_difficulty")
-    if rec.schema_version != SCHEMA_VERSION:
+    if rec.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
         issues.append("schema:version_mismatch")
     if rec.verdict not in {"VERIFIED", "LIKELY", "UNCERTAIN", "INVALID",
                            "NOT_RUN", "NOT_CHECKED", "PENDING"}:
@@ -192,38 +190,48 @@ def to_instruction_io(rec: Record) -> dict[str, Any] | None:
     """Adapter: instruction/input/output fine-tuning format.
 
     Model-facing fields carry ONLY content; provenance stays under ``meta``.
+    Returns None for record types without a prompt/response pair (no
+    instruction is invented for them).
     """
     f = rec.fields
+    extra: dict[str, Any] = {}
     if rec.record_type in ("qa", "gk", "math", "reasoning"):
-        return {
-            "instruction": f.get("question", ""),
-            "input": "",
-            "output": f.get("answer", ""),
-            "meta": {"id": rec.id, "record_type": rec.record_type,
-                     "topic": rec.topic, "difficulty": rec.difficulty,
-                     "license": rec.license, "source_url": rec.source_url},
-        }
-    if rec.record_type in ("coding_qa",):
-        return {
-            "instruction": f.get("instruction", ""),
-            "input": f.get("input", "") or "",
-            "output": f.get("code", ""),
-            "meta": {"id": rec.id, "record_type": rec.record_type,
-                     "topic": rec.topic, "subtopic": rec.subtopic,
-                     "difficulty": rec.difficulty,
-                     "code_language": f.get("code_language", ""),
-                     "license": rec.license, "source_url": rec.source_url},
-        }
-    if rec.record_type == "instruction":
-        return {
-            "instruction": f.get("instruction", ""),
-            "input": f.get("input", "") or "",
-            "output": f.get("output", ""),
-            "meta": {"id": rec.id, "record_type": rec.record_type,
-                     "topic": rec.topic, "license": rec.license,
-                     "source_url": rec.source_url},
-        }
-    return None
+        instruction, given, output = (f.get("question", ""), "",
+                                      f.get("answer", ""))
+    elif rec.record_type == "coding_qa":
+        instruction, given, output = (f.get("instruction", ""),
+                                      f.get("input", "") or "",
+                                      f.get("code", ""))
+        extra = {"subtopic": rec.subtopic,
+                 "code_language": f.get("code_language", "")}
+    elif rec.record_type == "instruction":
+        instruction, given, output = (f.get("instruction", ""),
+                                      f.get("input", "") or "",
+                                      f.get("output", ""))
+    elif rec.record_type == "mcq":
+        options = [str(o) for o in f.get("options") or []]
+        lettered = [f"{chr(65 + i)}. {o}" for i, o in enumerate(options)]
+        instruction = "\n".join([f.get("question", ""), *lettered])
+        given, output = "", f.get("answer", "")
+    elif rec.record_type == "code_completion":
+        instruction, given, output = (f.get("instruction", ""),
+                                      f.get("prefix", ""),
+                                      f.get("completion", ""))
+        extra = {"code_language": f.get("code_language", "")}
+    else:
+        return None
+    if not str(instruction).strip() or not str(output).strip():
+        return None
+    return {
+        "instruction": instruction,
+        "input": given,
+        "output": output,
+        "meta": {"id": rec.id, "record_type": rec.record_type,
+                 "topic": rec.topic, "difficulty": rec.difficulty, **extra,
+                 "language": rec.language, "license": rec.license,
+                 "redistributable": bool((rec.license or "").strip()),
+                 "source_url": rec.source_url},
+    }
 
 
 def to_chat_messages(rec: Record) -> dict[str, Any] | None:
@@ -273,6 +281,8 @@ def export_view(rec: Record) -> dict[str, Any]:
     :func:`validate_record`.  Optional unavailable fields are ``''``/``[]``
     (never fabricated values).
     """
+    from .quality.trust import trust_labels  # quality imports schemas
+
     checks_passed = [e["validator"] for e in rec.verification_evidence
                      if e.get("status") == "PASS"]
     checks_failed = [e["validator"] for e in rec.verification_evidence
@@ -282,7 +292,7 @@ def export_view(rec: Record) -> dict[str, Any]:
     return {
         "id": rec.id,
         "record_type": rec.record_type,
-        "schema_version": rec.schema_version,
+        "schema_version": SCHEMA_VERSION,
         "text": rec.text,
         "title": rec.title,
         "prompt": prompt,
@@ -308,6 +318,7 @@ def export_view(rec: Record) -> dict[str, Any]:
         "license": rec.license,
         "collected_at": rec.collected_at,
         "verdict": rec.verdict,
+        "trust": trust_labels(rec),
         "quality": {
             "status": rec.verdict,
             "checks_passed": checks_passed,

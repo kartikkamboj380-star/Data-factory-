@@ -35,12 +35,14 @@ from typing import Any, Iterable, Iterator
 
 from ..clean.quality_checks import sentence_facts
 from ..config import QualityConfig
+from ..export.splits import project_name
 from ..records import Record
 from . import code_verify
 from .content_analysis import registrable_domain
 
 log = logging.getLogger("datafactory.verify")
 
+_COMMON_DOMAINS = 3
 STRUCTURED_PROVIDERS = {"pypi", "npm", "github", "huggingface"}
 _OK_HTTP = {0, 200, 201, 203, 206, 301, 302, 304}
 
@@ -86,47 +88,73 @@ class Verifier:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS corroboration ("
-            " shash TEXT NOT NULL, host TEXT NOT NULL,"
-            " record_id TEXT NOT NULL, PRIMARY KEY (shash, host))")
+            "CREATE TABLE IF NOT EXISTS facts ("
+            " shash TEXT NOT NULL, url TEXT NOT NULL, host TEXT NOT NULL,"
+            " project TEXT NOT NULL, PRIMARY KEY (shash, url))")
         self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS corrob_host ON corroboration(shash)")
+            "CREATE INDEX IF NOT EXISTS facts_url ON facts(url)")
         self._conn.commit()
         self.summary = VerificationSummary()
 
     # ------------------------------------------------------------- pass 1
     def index_facts(self, records: Iterable[Record]) -> int:
-        """Pass 1: index fact sentences -> source hosts."""
-        rows: list[tuple[str, str, str]] = []
+        """Pass 1: index fact sentences -> the documents asserting them."""
+        rows: list[tuple[str, str, str, str]] = []
         for rec in records:
             host = rec.source_host or _host_of(rec.source_url)
             if not host:
                 continue
-            seen: set[str] = set()
-            for sent in sentence_facts(rec.text):
-                h = _sentence_hash(sent)
-                if h in seen:
-                    continue
-                seen.add(h)
-                rows.append((h, host, rec.id))
+            project = project_name(rec.source_id) if rec.source_id else ""
+            for h in {_sentence_hash(s) for s in sentence_facts(rec.text)}:
+                rows.append((h, rec.source_url, host, project))
         if rows:
             self._conn.executemany(
-                "INSERT OR IGNORE INTO corroboration VALUES (?,?,?)", rows)
+                "INSERT OR IGNORE INTO facts VALUES (?,?,?,?)", rows)
             self._conn.commit()
         return len(rows)
 
     def corroborated_hosts(self, rec: Record) -> set[str]:
-        """Hosts (excluding the record's own) that assert one of its facts."""
+        """Hosts of *independent* documents asserting one of its facts.
+
+        Not independent: the same registrable domain, the same project (a
+        GitHub repository and its PyPI package), or a copy — a document that
+        shares most fact sentences with the record's document.  Sentences
+        found on more than ``_COMMON_DOMAINS`` sites are boilerplate.
+        """
         host = rec.source_host or _host_of(rec.source_url)
+        own_domain = registrable_domain(host)
+        project = project_name(rec.source_id) if rec.source_id else ""
+        candidates: dict[str, tuple[str, str]] = {}
+        for h in {_sentence_hash(s) for s in sentence_facts(rec.text)}:
+            rows = self._conn.execute(
+                "SELECT url, host, project FROM facts WHERE shash=?",
+                (h,)).fetchall()
+            if len({registrable_domain(r[1]) for r in rows}) \
+                    > _COMMON_DOMAINS:
+                continue
+            for url, other_host, other_project in rows:
+                if url != rec.source_url:
+                    candidates[url] = (other_host, other_project)
         found: set[str] = set()
-        for sent in sentence_facts(rec.text):
-            h = _sentence_hash(sent)
-            for (other_host,) in self._conn.execute(
-                    "SELECT DISTINCT host FROM corroboration WHERE shash=?",
-                    (h,)):
-                if other_host != host:
-                    found.add(other_host)
+        for url, (other_host, other_project) in candidates.items():
+            if registrable_domain(other_host) in ("", own_domain):
+                continue
+            if project and other_project == project:
+                continue
+            if not self._is_copy(rec.source_url, url):
+                found.add(other_host)
         return found
+
+    def _is_copy(self, url: str, other_url: str) -> bool:
+        def count(sql: str, *args: str) -> int:
+            return self._conn.execute(sql, args).fetchone()[0]
+
+        size = "SELECT COUNT(*) FROM facts WHERE url=?"
+        smaller = min(count(size, url), count(size, other_url))
+        shared = count("SELECT COUNT(*) FROM facts a JOIN facts b"
+                       " ON a.shash = b.shash WHERE a.url=? AND b.url=?",
+                       url, other_url)
+        return shared > 0.5 * smaller
 
     # ------------------------------------------------------------- pass 2
     def verify_one(self, rec: Record) -> Record:

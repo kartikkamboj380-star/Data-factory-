@@ -80,6 +80,11 @@ class RetentionConfig:
 class QualityConfig:
     min_text_chars: int = 200
     max_text_chars: int = 200_000
+    # documents are cut at headings into chunks of at most this many
+    # characters (code blocks are never cut); smaller sections are merged or
+    # dropped below the minimum
+    chunk_max_chars: int = 4000
+    chunk_min_chars: int = 120
     min_word_count: int = 40
     max_boilerplate_ratio: float = 0.55
     near_dup_threshold: float = 0.85     # Jaccard similarity considered duplicate
@@ -105,6 +110,15 @@ class ExportConfig:
     hf_compatible: bool = True
     checksums: bool = True
     adapter_format: str = ""             # "" | chat | instruction_io
+    # records whose license is unknown or unrecognised are quarantined unless
+    # this is set (for internal use; they are marked redistributable=false)
+    include_unknown_license: bool = False
+    # grouped by source project, deterministic; used by the HF layout
+    split_ratios: list[float] = field(
+        default_factory=lambda: [0.9, 0.05, 0.05])   # train, validation, test
+    split_seed: int = 0
+    # target_reached means exported bytes >= target * (1 - tolerance)
+    target_tolerance: float = 0.03
     # hard cap: target_size limits FINAL exported bytes (default).  True
     # restores the old unbounded export (documented escape hatch).
     allow_overshoot: bool = False

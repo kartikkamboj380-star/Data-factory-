@@ -29,6 +29,8 @@ def _cfg(workdir: str, target: str = "50 MB") -> Config:
     cfg.monitor.write_jsonl_log = False
     cfg.export.formats = ["jsonl"]
     cfg.export.hf_compatible = True
+    # the local test site declares no license (excluded by default)
+    cfg.export.include_unknown_license = True
     # these tests inspect every stage; keep intermediates after export
     cfg.retention.keep_raw = True
     cfg.retention.keep_intermediate = True

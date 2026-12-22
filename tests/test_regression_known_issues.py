@@ -300,6 +300,8 @@ def _cfg(workdir: str, target: str = "50 MB", **kw) -> Config:
     cfg.monitor.write_jsonl_log = False
     cfg.export.formats = ["jsonl"]
     cfg.export.hf_compatible = False
+    # the local test site declares no license (excluded by default)
+    cfg.export.include_unknown_license = True
     cfg.retention.keep_raw = True
     cfg.retention.keep_intermediate = True
     cfg.provider_options = {

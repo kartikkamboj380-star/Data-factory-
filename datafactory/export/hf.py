@@ -1,14 +1,17 @@
 """Hugging Face-compatible dataset layout.
 
-Produces:
-  <out>/hf/
-    README.md         - dataset card with YAML front-matter (HF standard)
-    dataset_info.json - HF ``DatasetInfo`` JSON
-    data/             - the exported shards (linked/copied paths referenced)
-    splits.json       - split definitions (train/validation/test)
+Produces a self-contained folder that ``load_dataset("<out>/hf")`` reads::
 
-The structure is what ``datasets.load_dataset("json", data_files=...)`` and
-the Hub's dataset card conventions expect.
+    <out>/hf/
+      README.md          dataset card (YAML front matter, splits, licenses)
+      data/{train,validation,test}-00000.jsonl
+      dataset_info.json
+      splits.json
+      ATTRIBUTIONS.tsv   source URL, license and record count per source
+
+Nested objects (``fields``, ``trust``, ``meta``) are stored as JSON strings:
+their keys differ between record types, which breaks Arrow schema inference.
+Splits are grouped by source project (see :mod:`.splits`).
 """
 
 from __future__ import annotations
@@ -18,161 +21,175 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from .splits import SPLITS
+from .writers import json_line
+
 log = logging.getLogger("datafactory.hf")
 
-_CARD_FEATURES = """\
-  - name: id
-    dtype: string
-  - name: text
-    dtype: string
-  - name: title
-    dtype: string
-  - name: content_type
-    dtype: string
-  - name: language
-    dtype: string
-  - name: topic
-    dtype: string
-  - name: source_url
-    dtype: string
-  - name: source_provider
-    dtype: string
-  - name: source_id
-    dtype: string
-  - name: license
-    dtype: string
-  - name: collected_at
-    dtype: string
-  - name: verdict
-    dtype: string
-  - name: origin
-    dtype: string
-"""
+_ROW_COLUMNS = ("id", "record_type", "schema_version", "text", "prompt",
+                "content", "title", "topic", "subtopic", "language",
+                "difficulty", "region", "license", "source_url",
+                "source_provider", "source_id", "collected_at", "verdict")
+# Hub license identifiers for SPDX ids (others are declared as "other")
+_HUB_LICENSES = {
+    "mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause",
+    "bsd-3-clause-clear", "isc", "mpl-2.0", "gpl-2.0", "gpl-3.0",
+    "lgpl-2.1", "lgpl-3.0", "agpl-3.0", "cc0-1.0", "cc-by-2.0",
+    "cc-by-3.0", "cc-by-4.0", "cc-by-sa-3.0", "cc-by-sa-4.0",
+    "cc-by-nc-4.0", "unlicense", "wtfpl", "zlib", "artistic-2.0",
+    "bsl-1.0", "epl-1.0", "epl-2.0", "eupl-1.1", "eupl-1.2", "postgresql",
+}
+
+
+def hf_row(view: dict[str, Any]) -> dict[str, Any]:
+    """Flatten an export view (canonical or adapter) to a stable schema."""
+    if "messages" in view or "output" in view and "record_type" not in view:
+        row = {k: view[k] for k in ("messages", "instruction", "input",
+                                    "output") if k in view}
+        row["meta"] = json.dumps(view.get("meta", {}), ensure_ascii=False,
+                                 sort_keys=True)
+        return row
+    row = {k: str(view.get(k) or "") for k in _ROW_COLUMNS}
+    row["redistributable"] = bool(
+        view.get("trust", {}).get("license", {}).get("redistributable"))
+    for key in ("fields", "trust"):
+        row[key] = json.dumps(view.get(key) or {}, ensure_ascii=False,
+                              sort_keys=True)
+    return row
+
+
+class SplitWriter:
+    """Streams records into ``<hf>/data/<split>-00000.jsonl``."""
+
+    def __init__(self, data_dir: Path):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.counts: dict[str, int] = {}
+        self.bytes: dict[str, int] = {}
+        self._files: dict[str, Any] = {}
+
+    def write(self, split: str, view: dict[str, Any]) -> None:
+        fh = self._files.get(split)
+        if fh is None:
+            path = self.data_dir / f"{split}-00000.jsonl"
+            fh = self._files[split] = open(  # noqa: SIM115 - see close()
+                path, "w", encoding="utf-8")
+        line = json_line(hf_row(view))
+        fh.write(line)
+        self.counts[split] = self.counts.get(split, 0) + 1
+        self.bytes[split] = self.bytes.get(split, 0) + len(line.encode())
+
+    def close(self) -> None:
+        for fh in self._files.values():
+            fh.close()
+        self._files = {}
+
+
+def _hub_license(licenses: dict[str, int]) -> list[str]:
+    ids = set()
+    for spdx in licenses:
+        hub = spdx.lower().removesuffix("-only").removesuffix("-or-later")
+        ids.add(hub if hub in _HUB_LICENSES else "other")
+    if len(ids) == 1 and "other" not in ids:
+        return [f"license: {ids.pop()}"]
+    if not licenses:
+        return ["license: unknown"]
+    return ["license: other", "license_name: mixed-per-record",
+            "license_link: ATTRIBUTIONS.tsv"]
+
+
+def _size_category(n: int) -> str:
+    bounds = (("n<1K", 1_000), ("1K<n<10K", 10_000),
+              ("10K<n<100K", 100_000), ("100K<n<1M", 1_000_000),
+              ("1M<n<10M", 10_000_000))
+    return next((name for name, top in bounds if n < top), "10M<n<100M")
 
 
 def write_hf_layout(out_dir: Path, manifest: dict[str, Any],
-                    data_files: dict[str, list[str]]) -> Path:
-    """Write the HF dataset structure into ``out_dir`` (usually <export>/hf)."""
+                    splits: SplitWriter,
+                    attributions: dict[str, tuple[str, int]],
+                    adapter: str = "") -> Path:
+    """Write the card and metadata around the split files in ``out_dir``."""
     out_dir = Path(out_dir)
-    data_dir = out_dir / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-
-    # reference files (relative paths inside the package)
-    rel_files = []
-    for fmt, paths in data_files.items():
-        for p in paths:
-            rel = Path(p).name
-            rel_files.append({"format": fmt, "file": f"data/{rel}"})
-
+    out_dir.mkdir(parents=True, exist_ok=True)
     name = manifest.get("dataset_name", "dataset")
     topic = manifest.get("topic", "")
     licenses = manifest.get("licenses", {})
-    primary_license = max(licenses, key=licenses.get) if licenses else "unknown"
-    n_records = manifest.get("records", {}).get("exported", 0)
-    sizes = manifest.get("actual_sizes", {})
+    counts = {s: splits.counts[s] for s in SPLITS if s in splits.counts}
+    n_records = sum(counts.values())
+    languages = sorted(manifest.get("languages", {}))
 
-    # ------------------------------------------------------------ README
-    yaml_lines = [
-        "---",
-        f"dataset_name: {name}",
-        f"topic: {json.dumps(topic, ensure_ascii=False)}",
-        f"dataset_type: {manifest.get('dataset_type', 'general')}",
-        f"license: {primary_license}",
-        f"data_created: {manifest.get('created_at', '')}",
-        "task_categories:",
-        "  - other",
-        "language:",
-        "  - en",
-        "size_categories:",
-        f"  - n{len(str(max(n_records, 1)))}",
-        "source_datasets:",
-        "  - web",
-        "configs:",
-        "  - config_name: default",
-        "    data_files:",
-        "      - split: train",
-        "        data_files:",
+    front = ["---", f"pretty_name: {json.dumps(name, ensure_ascii=False)}",
+             *_hub_license(licenses)]
+    if languages:
+        front += ["language:", *[f"- {code}" for code in languages]]
+    front += ["size_categories:", f"- {_size_category(n_records)}",
+              "task_categories:", "- text-generation"]
+    if counts:
+        front += ["configs:", "- config_name: default", "  data_files:"]
+        for split in counts:
+            front += [f"  - split: {split}",
+                      f"    path: data/{split}-*.jsonl"]
+    front.append("---")
+
+    quality = manifest.get("quality", {})
+    fields_note = (
+        "Fine-tuning adapter rows: model-facing content plus `meta` (JSON)."
+        if adapter else
+        "`fields` and `trust` are JSON strings. `trust` gives a separate "
+        "status per dimension (source, license, topic relevance, "
+        "completeness, language, factual, code); `LIKELY` is not "
+        "verification.")
+    splits_note = (
+        "Assigned per source project (deterministic), so related records "
+        "never straddle train and evaluation.")
+    licenses_note = (
+        "Each record keeps its source's license; see ATTRIBUTIONS.tsv. "
+        "Records with unknown licenses are not included in a redistributable "
+        "export unless the run explicitly allowed them.")
+    lines = [
+        f"# {name}", "",
+        f"{topic or 'Dataset'} collected and cleaned by DATA FACTORY.", "",
+        "## Statistics", "", "| metric | value |", "|---|---|",
+        f"| records | {n_records} |",
+        f"| splits | {', '.join(f'{k}: {v}' for k, v in counts.items())} |",
+        f"| verified | {quality.get('verified_records', 0)} |",
+        f"| likely | {quality.get('likely_records', 0)} |",
+        f"| sources | {manifest.get('sources', {}).get('by_provider', {})} |",
+        f"| licenses | {licenses} |", "",
+        "## Fields", "",
+        fields_note, "",
+        "## Splits", "",
+        splits_note, "",
+        "## Licenses and attribution", "",
+        licenses_note, "",
+        "## Loading", "", "```python", "from datasets import load_dataset",
+        'ds = load_dataset("path/to/this/folder")', "```", "",
     ]
-    for rf in rel_files:
-        if rf["format"] in ("jsonl", "parquet", "json"):
-            yaml_lines.append(f"          - data/{Path(rf['file']).name}")
-    yaml_lines.append("---")
-
-    readme = "\n".join(yaml_lines) + f"""
-
-# {name}
-
-{topic or 'Dataset'} collected, cleaned and verified by **DATA FACTORY**
-(autonomous AI dataset creation agent).
-
-## Statistics
-
-| metric | value |
-|---|---|
-| records | {n_records} |
-| target size | {manifest.get('target_size', 'n/a')} |
-| exported size | {sizes.get('exported_human', 'n/a')} |
-| raw collected | {sizes.get('raw_human', 'n/a')} |
-| verified | {manifest.get('quality', {}).get('verified_records', 0)} |
-| uncertain | {manifest.get('quality', {}).get('uncertain_records', 0)} |
-| rejected | {manifest.get('quality', {}).get('rejected_records', 0)} |
-| sources (providers) | {manifest.get('sources', {}).get('by_provider', {})} |
-
-## Collection
-
-Every record carries provenance fields: `source_url`, `source_provider`,
-`license`, `collected_at` and a `verdict` (`VERIFIED` / `UNCERTAIN`).
-Original collected data is labeled `origin: collected`; synthetic
-augmentations (if any are enabled) are labeled `origin: synthetic`.
-
-## Loading
-
-```python
-from datasets import load_dataset
-ds = load_dataset("json", data_files="data/*.jsonl", split="train")
-```
-
-Full machine-readable metadata: `manifest.json` in the export root.
-"""
-    (out_dir / "README.md").write_text(readme, encoding="utf-8")
-
-    # ------------------------------------------------------- dataset_info
+    (out_dir / "README.md").write_text("\n".join(front + [""] + lines),
+                                       encoding="utf-8")
     info = {
         "description": f"{topic or name} - created by DATA FACTORY",
-        "citation": "",
-        "homepage": "",
-        "license": primary_license,
-        "features": [
-            {"name": name_, "dtype": "string"}
-            for name_ in ("id", "text", "title", "content_type", "language",
-                          "topic", "source_url", "source_provider",
-                          "source_id", "license", "collected_at", "verdict",
-                          "origin")
-        ],
-        "splits": {
-            "train": {
-                "name": "train",
-                "num_bytes": sizes.get("exported_bytes", 0),
-                "num_examples": n_records,
-            }
-        },
-        "download_size": sizes.get("exported_bytes", 0),
-        "dataset_size": sizes.get("exported_bytes", 0),
-        "size_in_bytes": sizes.get("exported_bytes", 0),
+        "license": "; ".join(sorted(licenses)) or "unknown",
+        "splits": {s: {"name": s, "num_examples": n,
+                       "num_bytes": splits.bytes[s]}
+                   for s, n in counts.items()},
     }
     (out_dir / "dataset_info.json").write_text(
         json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    # --------------------------------------------------------- splits.json
-    splits = {
-        "train": {
-            "files": [rf["file"] for rf in rel_files
-                      if rf["format"] in ("jsonl", "parquet", "json")],
-            "num_examples": n_records,
-        }
-    }
     (out_dir / "splits.json").write_text(
-        json.dumps(splits, ensure_ascii=False, indent=2), encoding="utf-8")
-
+        json.dumps({s: {"files": [f"data/{s}-00000.jsonl"],
+                        "num_examples": n} for s, n in counts.items()},
+                   indent=2), encoding="utf-8")
+    write_attributions(out_dir / "ATTRIBUTIONS.tsv", attributions)
     log.info("HF-compatible layout written to %s", out_dir)
     return out_dir
+
+
+def write_attributions(path: Path,
+                       attributions: dict[str, tuple[str, int]]) -> None:
+    """source URL, license and record count of every exported source."""
+    rows = ["source_url\tlicense\trecords"]
+    rows += [f"{url}\t{lic or 'unknown'}\t{n}"
+             for url, (lic, n) in sorted(attributions.items())]
+    Path(path).write_text("\n".join(rows) + "\n", encoding="utf-8")

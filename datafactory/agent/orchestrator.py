@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import shutil
 import signal
@@ -29,15 +30,18 @@ from pathlib import Path
 from typing import Any
 
 from ..clean import CleanPipeline
-from ..clean.dedup import exact_key
 from ..collect.fetcher import AsyncFetcher
 from ..config import Config
 from ..discovery import (DiscoveryContext, RawItem, get_provider,
                          load_all_providers, topic_keywords)
-from ..export.hf import write_hf_layout
-from ..export.manifest import build_manifest, write_manifest
+from ..export.dataset import ExportOutcome, export_dataset
+from ..export.hf import SplitWriter, write_attributions, write_hf_layout
+from ..export.manifest import (build_manifest, target_reached,
+                               write_manifest)
+from ..export.quarantine import ReasonReport
 from ..export.writers import make_writer
 from ..extract import extract_records_from_raw
+from ..licensing import normalize_license
 from ..quality import Verifier, admission_check, policy_from_config
 from ..quality.language import LANGUAGE_SCRIPT
 from ..records import Record, Stage
@@ -93,7 +97,11 @@ class Orchestrator:
         self.run_id = uuid.uuid4().hex[:12]
         self.engine_version = _ENGINE_VERSION
         self.git_commit = _git_commit()
-        self.policy = policy_from_config(cfg.quality_profile)
+        # unknown licenses stay out unless configured; strict always does
+        self.policy = policy_from_config(
+            cfg.quality_profile,
+            require_known_license=(cfg.quality_profile == "strict"
+                                   or not cfg.export.include_unknown_license))
         cache_dir = (cfg.collect.cache_dir
                      or str(self.workdir / "cache"))
         self.cache = ContentAddressedCache(
@@ -533,8 +541,10 @@ class Orchestrator:
             self._commit_items([done])          # nothing left to lose
             return
         for rec in records:
+            # never the raw provider string: unrecognised means unknown (the
+            # original is kept as evidence in the provider metadata)
             if not rec.license and item.meta.get("license"):
-                rec.license = str(item.meta["license"])[:200]
+                rec.license = normalize_license(str(item.meta["license"]))
             if not rec.title and item.meta.get("title"):
                 rec.title = str(item.meta["title"])[:500]
             self._extracted_writer.write_record(rec)
@@ -616,7 +626,7 @@ class Orchestrator:
                 self.metrics.stage("clean").notes.append(
                     "children_expansion: 1 parent -> N typed children")
         self._verifier.index_facts(result.kept)
-        for rec, _reasons in result.rejected:
+        for rec in [r for r, _reasons in result.rejected] + result.dropped:
             rec.text = rec.text[:2000]   # bounded reject log (disk safety)
             self._rejected_writer.write_record(rec)
         self.metrics.stage_reject("clean", records=len(result.rejected))
@@ -641,8 +651,11 @@ class Orchestrator:
     async def _verify_phase(self) -> None:
         self.state.set_phase("verifying")
         verified_d = stage_dir(self.workdir, Stage.VERIFIED)
+        done: set[str] = set()
         if verified_d.exists():
-            shutil.rmtree(verified_d, ignore_errors=True)
+            done = await asyncio.to_thread(self._kept_verified_ids)
+            if not done:
+                shutil.rmtree(verified_d, ignore_errors=True)
         self._verified_writer = StageWriter(verified_d, self.cfg.shard_bytes)
         if self._verifier is None:
             self._verifier = Verifier(self.cfg.quality,
@@ -669,7 +682,7 @@ class Orchestrator:
             count = 0
             batch: list[Record] = []
             # a batch replayed after a crash is in the cleaned stage twice
-            seen_ids: set[str] = set()
+            seen_ids: set[str] = set(done)
             for rec in iter_stage_records(self.workdir, Stage.CLEANED):
                 if rec.id in seen_ids:
                     continue
@@ -686,11 +699,24 @@ class Orchestrator:
         self._verified_writer.close()
         log.info("verification finished: %d records", count)
 
+    def _kept_verified_ids(self) -> set[str]:
+        """Ids of verified records to keep, empty to re-verify everything.
+
+        After retention removed the cleaned stage (or part of it), the
+        verified records are the only copy of the earlier work: keep them and
+        verify just the newly cleaned ones.
+        """
+        verified = {r.id for r in iter_stage_records(
+            self.workdir, Stage.VERIFIED, include_text=False)}
+        cleaned = {r.id for r in iter_stage_records(
+            self.workdir, Stage.CLEANED, include_text=False)}
+        return verified if verified - cleaned else set()
+
     @staticmethod
     def _corroboration_empty(verifier: Verifier) -> bool:
         try:
             row = verifier._conn.execute(
-                "SELECT COUNT(*) FROM corroboration").fetchone()
+                "SELECT COUNT(*) FROM facts").fetchone()
             return not row or row[0] == 0
         except Exception:  # noqa: BLE001
             return True
@@ -712,129 +738,72 @@ class Orchestrator:
 
     # ------------------------------------------------------- export phase
     async def _export_phase(self) -> dict[str, Any]:
+        """Write the final dataset.
+
+        Everything is built in a staging directory and swapped into place
+        only when complete, so a crash never leaves a partial export and never
+        destroys the previous one.
+        """
         self.state.set_phase(Phase.EXPORTING)
         assert self.plan is not None
         cfg = self.cfg
         export_root = self.workdir / "export"
-        if export_root.exists():
-            shutil.rmtree(export_root, ignore_errors=True)
         out_dir = export_root / self.plan.dataset_name
-        out_dir.mkdir(parents=True, exist_ok=True)
+        staging_root = self.workdir / ".export-staging"
+        shutil.rmtree(staging_root, ignore_errors=True)
+        staging = staging_root / self.plan.dataset_name
+        staging.mkdir(parents=True, exist_ok=True)
 
         formats = list(self.plan.export_formats)
-        writers = [make_writer(f, out_dir, "data", cfg.shard_bytes)
-                   for f in formats]
+        adapter = cfg.export.adapter_format
+        writers = [make_writer(f, staging, "data", cfg.shard_bytes,
+                               adapter=adapter) for f in formats]
+        hf_splits = (SplitWriter(staging / "hf" / "data")
+                     if cfg.export.hf_compatible else None)
 
         policy = self.policy
         include_unverified = cfg.export.include_unverified
         include_uncertain = cfg.export.include_uncertain
-        export_stage = (Stage.CLEANED if include_unverified
-                        else Stage.VERIFIED)
+        export_stage = Stage.VERIFIED
         if not stage_dir(self.workdir, export_stage).exists():
             export_stage = Stage.CLEANED
 
-        providers: dict[str, int] = {}
-        licenses: dict[str, int] = {}
-        record_types: dict[str, int] = {}
-        n_exported = 0
-        n_quarantined = 0
-        quarantine_reasons: dict[str, int] = {}
-        seen_final_keys: set[str] = set()
-        # ---- hard export byte budget (v0.4): target_size means FINAL
-        # exported bytes.  A record is written only when it fits; the first
-        # record that does not fit stops the export (counted honestly).
-        # allow_overshoot restores the old unbounded behavior explicitly.
+        def _admit(rec: Record) -> list[str]:
+            # legacy escape hatches (back-compat)
+            if rec.verdict == "INVALID" and not include_unverified:
+                return ["verdict_invalid"]
+            if rec.verdict == "UNCERTAIN" and not include_uncertain:
+                return ["verdict_uncertain"]
+            # policy gate (single acceptance authority)
+            return admission_check(rec, policy)[1]
+
+        # ---- hard export byte budget (v0.4): target_size means FINAL bytes
+        # of the primary format.  allow_overshoot exports everything.
         export_budget = max(1, int(self.plan.target_bytes))
-        allow_overshoot = bool(getattr(cfg.export, "allow_overshoot", False))
-        exported_bytes = 0
-        budget_skipped = 0
-        budget_exhausted = False
-        self._export_budget_exhausted = False
-        self._export_budget_skipped = 0
+        budget = None if cfg.export.allow_overshoot else export_budget
 
-        from ..export.writers import _public_fields
-        primary_writer = writers[0]
-
-        def _record_size(r: Record) -> int:
-            """Exact serialized size in the PRIMARY format (byte budget)."""
-            line = json.dumps(_public_fields(r), ensure_ascii=False,
-                              separators=(",", ":")) + "\n"
-            return len(line.encode("utf-8"))
-
-        def _do_export() -> None:
-            nonlocal n_exported, n_quarantined
-            nonlocal exported_bytes, budget_skipped, budget_exhausted
-            for rec in iter_stage_records(self.workdir, export_stage):
-                if not allow_overshoot and \
-                        exported_bytes >= export_budget:
-                    budget_exhausted = True
-                    self._export_budget_exhausted = True
-                    self._export_budget_skipped = budget_skipped
-                    break
-                self.metrics.stage_in("export")
-                # legacy escape hatches (back-compat)
-                if rec.verdict == "INVALID" and not include_unverified:
-                    n_quarantined += 1
-                    _q("verdict_invalid")
-                    self.metrics.stage_quarantine("export")
-                    continue
-                if rec.verdict == "UNCERTAIN" and not include_uncertain:
-                    n_quarantined += 1
-                    _q("verdict_uncertain")
-                    self.metrics.stage_quarantine("export")
-                    continue
-                # policy gate (single acceptance authority)
-                ok, reasons = admission_check(rec, policy)
-                if not ok:
-                    n_quarantined += 1
-                    for r in reasons:
-                        _q(r)
-                    self.metrics.stage_quarantine("export")
-                    continue
-                # final exact-duplicate pass on canonical content
-                fkey = exact_key(rec.text or json.dumps(rec.fields,
-                                                        sort_keys=True))
-                if fkey in seen_final_keys:
-                    n_quarantined += 1
-                    _q("duplicate_final_pass")
-                    self.metrics.stage_quarantine("export")
-                    continue
-                seen_final_keys.add(fkey)
-                rec_size = _record_size(rec)
-                if not allow_overshoot and \
-                        exported_bytes + rec_size > export_budget:
-                    budget_skipped += 1
-                    n_quarantined += 1
-                    _q("export_budget_exceeded")
-                    self.metrics.stage_quarantine("export")
-                    budget_exhausted = True
-                    self._export_budget_exhausted = True
-                    self._export_budget_skipped = budget_skipped
-                    continue
-                # primary format first; its exact serialized size feeds
-                # the byte accounting, then the mirror formats follow
-                exported_bytes += primary_writer.write(rec)
-                for w in writers[1:]:
-                    w.write(rec)
-                n_exported += 1
-                self.metrics.stage_accept("export")
-                pkey = rec.source_provider or "unknown"
-                providers[pkey] = providers.get(pkey, 0) + 1
-                lic = rec.license.strip() or "unknown"
-                licenses[lic] = licenses.get(lic, 0) + 1
-                rt = rec.record_type or "document"
-                record_types[rt] = record_types.get(rt, 0) + 1
-
-        def _q(reason: str) -> None:
-            # one quarantine per *record* is counted by the caller via
-            # metrics.stage_quarantine below; reasons are tracked separately
-            self.metrics.bump(f"quarantine:{reason}")
-            quarantine_reasons[reason] = quarantine_reasons.get(reason, 0) + 1
-
-        await asyncio.to_thread(_do_export)
+        outcome = await asyncio.to_thread(
+            export_dataset,
+            lambda: iter_stage_records(self.workdir, export_stage), writers,
+            admit=_admit, budget=budget, adapter=adapter,
+            split_ratios=cfg.export.split_ratios,
+            split_seed=cfg.export.split_seed, split_writer=hf_splits)
         export_files: dict[str, list] = {}
         for fmt, w in zip(formats, writers):
             export_files[fmt] = await asyncio.to_thread(w.close)
+        if hf_splits is not None:
+            hf_splits.close()
+
+        n_exported = outcome.exported
+        quarantine_reasons = {reason: entry["count"] for reason, entry
+                              in outcome.reasons.to_dict().items()}
+        self.metrics.stage_in("export", records=outcome.considered)
+        self.metrics.stage_accept("export", records=n_exported)
+        self.metrics.stage_quarantine("export", records=outcome.quarantined)
+        for reason, count in quarantine_reasons.items():
+            self.metrics.bump(f"quarantine:{reason}", count)
+        self._export_budget_skipped = outcome.budget_skipped
+        self._export_budget_exhausted = outcome.budget_skipped > 0
 
         verification_summary: dict[str, Any] = {}
         if self._verifier is not None:
@@ -858,38 +827,38 @@ class Orchestrator:
         exported_bytes = sum(f.get("bytes", 0)
                              for files in export_files.values()
                              for f in files)
+        tolerance = cfg.export.target_tolerance
+        reached = target_reached(primary_bytes, self.plan.target_bytes,
+                                 tolerance)
 
         # ---- authoritative reconciliation against the real files
-        primary_files = [f["path"] for f in export_files.get(primary_fmt, [])]
-        if primary_files:
-            recon_dir = Path(primary_files[0]).parent
-            reconciliation = await asyncio.to_thread(
-                self.metrics.reconcile_export, recon_dir, n_exported)
-        else:
-            self.metrics.reconcile = {"recounted_records": 0,
-                                      "ledger_records": n_exported,
-                                      "matches": n_exported == 0,
-                                      "malformed_lines": 0,
-                                      "files_scanned": 0}
-            reconciliation = self.metrics.reconcile
+        reconciliation = await asyncio.to_thread(
+            self.metrics.reconcile_export, staging, n_exported)
+        if "jsonl" not in formats:
+            reconciliation = {"ledger_records": n_exported, "matches": None,
+                              "note": "not recounted: no jsonl output"}
+            self.metrics.reconcile = reconciliation
         self.metrics.invariant_violations = self.metrics.check_invariants()
-        metrics_path = out_dir / "metrics.json"
-        await asyncio.to_thread(self.metrics.write_json, metrics_path)
+        await asyncio.to_thread(self.metrics.write_json,
+                                staging / "metrics.json")
 
+        distributions = outcome.distributions()
         manifest = build_manifest(
             dataset_name=self.plan.dataset_name,
             topic=self.plan.topic_label or self.plan.topic,
             dataset_type=self.plan.dataset_type,
             target_size=self.plan.target_size,
+            target_tolerance=tolerance,
             stage_stats=stage_stats_data,
             record_counts={"exported": n_exported,
-                           "quarantined": n_quarantined,
-                           "by_type": record_types},
+                           "quarantined": outcome.quarantined,
+                           "by_type": dict(outcome.record_types)},
             verification=verification_summary,
             cleaning_stats=cleaning_stats,
-            sources=providers,
+            sources=dict(outcome.providers),
             export_files=export_files,
-            licenses=licenses,
+            licenses=dict(outcome.licenses),
+            splits=dict(outcome.splits),
             extra={
                 "run_id": self.run_id,
                 "engine_version": self.engine_version,
@@ -908,8 +877,12 @@ class Orchestrator:
                 "provider_results": dict(self._provider_results),
                 "counters": counters,
                 "errors": self.errors[:50],
-                "target_reached": budget_exhausted
-                or primary_bytes >= self.plan.target_bytes,
+                "target_reached": reached,
+                "target_tolerance": tolerance,
+                "license_policy": ("include_unknown"
+                                   if cfg.export.include_unknown_license
+                                   else "known_licenses_only"),
+                "distributions": distributions,
                 "resources": self.monitor.snapshot(),
                 "hardware": getattr(self, "hardware_profile",
                                     {}).to_dict() if getattr(
@@ -919,14 +892,40 @@ class Orchestrator:
                 "reconciliation": reconciliation,
                 "quarantine_reasons": quarantine_reasons,
                 "cache": self.cache.stats(),
-                "coverage": self._coverage_report(record_types, providers),
-                "shortfall": self._shortfall_report(primary_bytes),
+                "coverage": self._coverage_report(
+                    dict(outcome.record_types), dict(outcome.providers)),
+                "shortfall": self._shortfall_report(primary_bytes,
+                                                    quarantine_reasons),
                 "budget_exhausted": self._export_budget_exhausted,
                 "export_budget_bytes": export_budget,
-                "budget_skipped_records": self._export_budget_skipped,
+                "budget_skipped_records": outcome.budget_skipped,
             },
         )
-        write_manifest(manifest, out_dir)
+        report_data = await asyncio.to_thread(
+            self._quarantine_report, outcome, cleaning_stats)
+        (staging / "quarantine_report.json").write_text(
+            json.dumps(report_data, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        write_attributions(staging / "ATTRIBUTIONS.tsv", outcome.attributions)
+        if hf_splits is not None:
+            write_hf_layout(staging / "hf",
+                            {**manifest, "languages": {
+                                k: v for k, v in outcome.languages.items()
+                                if k != "unknown"}},
+                            hf_splits, outcome.attributions, adapter)
+
+        # ---- finalize: point the manifest at the final paths, then swap
+        def _final(path: str) -> str:
+            return str(export_root / Path(path).relative_to(staging_root))
+
+        for files in manifest["files"].values():
+            for entry in files:
+                entry["path"] = _final(entry["path"])
+        manifest["file_checksums_sha256"] = {
+            _final(path): digest
+            for path, digest in manifest["file_checksums_sha256"].items()}
+        write_manifest(manifest, staging)
+        self._publish_export(staging_root, export_root)
 
         # ---- complete effective config sidecar (reproducibility)
         try:
@@ -947,42 +946,74 @@ class Orchestrator:
             self.state.log_event("WARN",
                                  f"effective config not saved: {exc}")
 
-
-        if cfg.export.hf_compatible:
-            data_files = {
-                fmt: [f["path"] for f in files
-                      for f in [f] if Path(f["path"]).suffix in (
-                          ".jsonl", ".json", ".parquet")]
-                for fmt, files in export_files.items()
-            }
-            write_hf_layout(out_dir / "hf", manifest, data_files)
-
         report = {
             "dataset_name": self.plan.dataset_name,
             "export_dir": str(out_dir),
             "records_exported": n_exported,
-            "records_quarantined": n_quarantined,
+            "records_quarantined": outcome.quarantined,
             "export_budget_bytes": export_budget,
-            "budget_exhausted": budget_exhausted,
-            "budget_skipped_records": budget_skipped,
+            "budget_exhausted": self._export_budget_exhausted,
+            "budget_skipped_records": outcome.budget_skipped,
             "exported_bytes": primary_bytes,
             "exported_human": human_size(primary_bytes),
             "exported_bytes_all_formats": exported_bytes,
             "primary_format": primary_fmt,
             "target_size": self.plan.target_size,
-            "target_reached": budget_exhausted
-            or primary_bytes >= self.plan.target_bytes,
+            "target_reached": reached,
+            "splits": dict(outcome.splits),
             "quality_profile": policy.name,
             "reconciled": reconciliation.get("matches", False),
             "manifest": str(out_dir / "manifest.json"),
         }
+        excluded = quarantine_reasons.get("license_unknown", 0)
+        if excluded:
+            report["license_note"] = (
+                f"{excluded} records with unknown or unrecognised licenses "
+                "were quarantined; --include-unknown-license keeps them for "
+                "internal use (marked redistributable=false)")
+            log.warning("%s", report["license_note"])
         log.info("export complete: %d records, %s (target %s, reached=%s, "
                  "quarantined=%d, reconciled=%s)",
                  n_exported, report["exported_human"],
-                 self.plan.target_size, report["target_reached"],
-                 n_quarantined, report["reconciled"])
+                 self.plan.target_size, reached,
+                 outcome.quarantined, report["reconciled"])
         await asyncio.to_thread(self._apply_retention)
         return report
+
+    def _publish_export(self, staging_root: Path, export_root: Path) -> None:
+        """Atomically replace the previous export with the finished one."""
+        previous = self.workdir / ".export-previous"
+        shutil.rmtree(previous, ignore_errors=True)
+        if export_root.exists():
+            os.replace(export_root, previous)
+        os.replace(staging_root, export_root)
+        shutil.rmtree(previous, ignore_errors=True)
+
+    def _quarantine_report(self, outcome: ExportOutcome,
+                           cleaning_stats: dict[str, int]) -> dict[str, Any]:
+        """Reasons and samples for everything that did not reach the export."""
+        samples = ReasonReport()
+        seen: set[str] = set()
+        for rec in iter_stage_records(self.workdir, "rejected"):
+            if rec.id not in seen:      # replayed after a crash
+                seen.add(rec.id)
+                for reason in (rec.checks.get("reject_reasons")
+                               or rec.verdict_reasons):
+                    samples.add(reason, rec)
+        cleaning = samples.to_dict()
+        # counts come from the persisted counters: they survive resumes and
+        # retention, which the reject log does not
+        for key, count in cleaning_stats.items():
+            if key.startswith("reject:"):
+                cleaning.setdefault(key[7:], {"samples": []})["count"] = count
+        return {
+            "export": outcome.reasons.to_dict(),
+            "cleaning": cleaning,
+            "dropped_sections": {
+                key.split(":", 1)[1]: count
+                for key, count in cleaning_stats.items()
+                if key.startswith("section_dropped:")},
+        }
 
     def _coverage_report(self, record_types: dict[str, int],
                          providers: dict[str, int]) -> dict[str, Any]:
@@ -1048,21 +1079,21 @@ class Orchestrator:
             pass
         return counts
 
-    def _shortfall_report(self, achieved_bytes: int) -> dict[str, Any]:
+    def _shortfall_report(self, achieved_bytes: int,
+                          quarantine: dict[str, int] | None = None
+                          ) -> dict[str, Any]:
         """Honest accounting when the target was not reached."""
         target = self.plan.target_bytes
-        if achieved_bytes >= target:
-            return {"target_met": True}
-        if self._export_budget_exhausted:
-            # the hard export cap was the binding constraint: the requested
-            # size was delivered (within one record); nothing was shorted
-            return {"target_met": True,
-                    "note": "export stopped at the configured byte budget",
-                    "exported_bytes": achieved_bytes,
-                    "budget_bytes": target,
+        tolerance = self.cfg.export.target_tolerance
+        if target_reached(achieved_bytes, target, tolerance):
+            return {"target_met": True, "tolerance": tolerance,
                     "skipped_records": self._export_budget_skipped}
         gap = target - achieved_bytes
         reasons: list[str] = []
+        if self._export_budget_skipped:
+            reasons.append("records_larger_than_remaining_budget")
+        if (quarantine or {}).get("license_unknown"):
+            reasons.append("unknown_licenses_excluded")
         if any(v.startswith("error") for v in self._provider_results.values()):
             reasons.append("provider_errors")
         if any(v == "stopped_by_budget" for v in self._provider_results.values()):
@@ -1084,6 +1115,11 @@ class Orchestrator:
                                            "add more providers",
             "network_or_api_limits": "configure API tokens (GITHUB_TOKEN) "
                                      "or lower per_host_rps pressure",
+            "records_larger_than_remaining_budget":
+                "raise the target size or lower quality.chunk_max_chars",
+            "unknown_licenses_excluded":
+                "add providers with licensed sources, or set "
+                "export.include_unknown_license for internal use",
             "source_exhaustion_for_topic": "add providers, widen the topic, "
                                            "or reduce the target size",
         }

@@ -22,26 +22,28 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from dataclasses import replace
 from typing import Any
 
 from ..records import Record
+from .chunking import (CHUNK_MAX_CHARS, CHUNK_MIN_CHARS, Block, Section,
+                       is_boilerplate_path, is_link_list, split_blocks,
+                       split_sections)
 
 # NOTE: content_analysis is imported lazily inside functions below to
 # avoid a circular import (quality -> clean -> extract).
 
 log = logging.getLogger("datafactory.structure")
 
-FENCE_RE = re.compile(
-    r"^```([\w+#.-]*)[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
-Q_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?\?)\s*$", re.M)
 QA_LITERAL_RE = re.compile(
     r"^(?:Q[:.)]\s*(.+?)\s*$)\n+\s*(?:A[:.)]\s*(.+?)\s*$)",
     re.I | re.S | re.M)
 MIN_CODE_LINES = 3
 MIN_CODE_CHARS = 60
 MIN_PROSE_CHARS = 120
+MIN_LOST_PROSE_CHARS = 80
 MAX_INSTRUCTION_CHARS = 600
 
 
@@ -116,48 +118,143 @@ def _clean_instruction(text: str) -> str:
     return text[:MAX_INSTRUCTION_CHARS].strip()
 
 
-def _split_around_fences(text: str) -> list[tuple[str, str, str, int, int]]:
-    """Yield (segment_text, fence_lang, fence_code, fence_start, fence_end).
+def _qualifies(block: Block) -> bool:
+    """A code block substantial enough to be a record of its own."""
+    return (block.kind == "code" and len(block.code.strip()) >= MIN_CODE_CHARS
+            and block.code.strip("\n").count("\n") + 1 >= MIN_CODE_LINES)
 
-    Prose segments come before their following fence (or empty for the tail).
+
+def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
+    """``(instruction, code block, explanation)`` for each code block.
+
+    The paragraph before a block is its instruction, the one after it the
+    explanation (a single paragraph between two blocks introduces the second
+    one).  Returns None when other substantial prose would be lost; the
+    section is then kept whole, code in context.
     """
-    out: list[tuple[str, str, str, int, int]] = []
-    pos = 0
-    for m in FENCE_RE.finditer(text):
-        prose = text[pos:m.start()]
-        out.append((prose, m.group(1) or "", m.group(2) or "",
-                    m.start(), m.end()))
-        pos = m.end()
-    out.append((text[pos:], "", "", len(text), len(text)))
+    gaps: list[list[str]] = [[]]
+    codes: list[Block] = []
+    for block in section.blocks:
+        if _qualifies(block):
+            codes.append(block)
+            gaps.append([])
+        elif block.kind == "prose":
+            gaps[-1].append(block.text)
+    unused: list[str] = []
+    examples = []
+    for i, code in enumerate(codes):
+        before, after = gaps[i], gaps[i + 1]
+        instruction = _clean_instruction(before[-1]) if before else ""
+        if not before and section.heading.lower() not in _generic_headings():
+            instruction = section.heading
+        unused += before[:-1] if i == 0 else []
+        is_last = i == len(codes) - 1
+        explanation = ""
+        if after and (is_last or len(after) >= 2):
+            explanation = re.sub(r"\s+", " ", after[0]).strip()
+            if not 20 <= len(explanation) <= 2000:
+                unused.append(after[0])
+                explanation = ""
+        unused += after[1:] if is_last else after[1:-1]
+        examples.append((instruction, code, explanation))
+    if any(len(p.strip()) >= MIN_LOST_PROSE_CHARS for p in unused):
+        return None
+    return examples
+
+
+def _labels(path: tuple[str, ...], base_topic: str) -> tuple[str, str]:
+    """(topic, subtopic) from the heading path, skipping generic headings."""
+    section = path[-1] if path else ""
+    if not section:
+        return base_topic, ""
+    if section.lower() not in _generic_headings():
+        return section, section
+    named = [h for h in path if h.lower() not in _generic_headings()]
+    if not named:
+        return base_topic, section
+    return " > ".join(named[-2:]), f"{section} ({named[-1]})"
+
+
+def _code_child(rec: Record, section: Section, example: tuple[str, Block, str],
+                part: int, base_topic: str) -> Record:
+    from ..quality.content_analysis import classify_difficulty
+    instruction, block, explanation = example
+    fields: dict[str, Any] = {
+        "code": block.code.strip("\n"),
+        "code_language": _norm_lang(
+            block.lang or rec.extraction.get("code_language", "")),
+    }
+    rtype = "code"
+    if len(instruction) >= 15:
+        fields["instruction"] = instruction
+        rtype = "coding_qa"
+        if explanation:
+            fields["explanation"] = explanation
+    topic, subtopic = _labels(section.path, base_topic)
+    child = _child(rec, rtype, fields, part, topic=topic, subtopic=subtopic,
+                   section_path=" > ".join(section.path[-4:]))
+    level, conf, reasons = classify_difficulty(instruction, fields["code"],
+                                               rtype)
+    child.difficulty = level
+    child.checks["difficulty_evidence"] = {
+        "level": level, "confidence": conf, "reasons": reasons}
+    return child
+
+
+def _doc_chunks(sections: list[Section], chunk_max: int,
+                chunk_min: int) -> tuple[list[tuple[tuple[str, ...], str]],
+                                         Counter]:
+    """(heading path, body) chunks of consecutive prose sections."""
+    merged: list[tuple[tuple[str, ...], str]] = []
+    for section in sections:
+        for blocks in split_blocks(section.blocks, chunk_max):
+            body = Section(section.level, section.path, blocks).text()
+            if merged:
+                path, previous = merged[-1]
+                related = (section.path[:-1] == path[:-1]
+                           or section.path[:len(path)] == path)
+                if (related and min(len(previous), len(body)) < chunk_max // 6
+                        and len(previous) + len(body) + 2 <= chunk_max):
+                    merged[-1] = (path, f"{previous}\n\n{body}")
+                    continue
+            merged.append((section.path, body))
+    chunks, dropped = [], Counter()
+    for path, body in merged:
+        if is_link_list(body):
+            dropped["link_list"] += 1
+        elif len(body) < chunk_min:
+            dropped["too_short"] += 1
+        else:
+            chunks.append((path, body))
+    return chunks, dropped
+
+
+def _literal_qa(rec: Record, text: str) -> list[Record]:
+    """Records for literal ``Q: ... A: ...`` pairs."""
+    out: list[Record] = []
+    for m in QA_LITERAL_RE.finditer(text):
+        q, a = m.group(1).strip(), m.group(2).strip()
+        if len(q) >= 12 and len(a) >= 40:
+            out.append(_child(rec, "qa",
+                              {"question": q[:500], "answer": a[:20000]},
+                              len(out) + 1, topic=q[:80],
+                              subtopic=derive_topic_label(rec)))
     return out
 
 
-def _prose_segments(text: str) -> list[tuple[str, str]]:
-    """(heading_context, segment_text) for prose chunks of a document."""
-    segments: list[tuple[str, str]] = []
-    headings = [(m.start(), m.group(2).strip())
-                for m in HEADING_RE.finditer(text)]
-    blocks = re.split(r"\n\s*\n", text)
-    pos = 0
-    current_heading = ""
-    for block in blocks:
-        block_pos = text.find(block, pos)
-        pos = block_pos + len(block)
-        while headings and headings[0][0] < block_pos + len(block):
-            current_heading = headings.pop(0)[1]
-        if len(block.strip()) >= MIN_PROSE_CHARS:
-            segments.append((current_heading, block.strip()))
-    return segments
-
-
-def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Record]:
+def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
+                      chunk_max: int = CHUNK_MAX_CHARS,
+                      chunk_min: int = CHUNK_MIN_CHARS) -> list[Record]:
     """Expand a cleaned document record into typed structured records.
 
-    Returns ``[rec]`` unchanged when no structure can be extracted.
-    Never raises; provenance, license and quality metadata are inherited.
+    Question headings become QA records, code sections become code records
+    and everything else becomes section-sized ``docs_chunk`` records.
+    Returns ``[rec]`` when the document is a single small section, and ``[]``
+    when every section was housekeeping or link lists (counted in
+    ``rec.checks["dropped_sections"]``).  Never raises; provenance, license
+    and quality metadata are inherited.
     """
-    from ..quality.content_analysis import (classify_difficulty,
-                                            trim_incomplete)
+    from ..quality.content_analysis import classify_difficulty, trim_incomplete
     text = rec.text or ""
     if rec.record_type not in ("document", "docs_chunk") or not text:
         return [rec]
@@ -165,166 +262,91 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS) -> list[Rec
     if rec.content_type in ("json", "csv"):
         return [rec]
 
-    children: list[Record] = []
-    fences = _split_around_fences(text)
-    has_code = any(f[2] and len(f[2]) >= MIN_CODE_CHARS
-                   and f[2].count("\n") + 1 >= MIN_CODE_LINES
-                   for f in fences)
+    sections = split_sections(text)
+    if not any(_qualifies(b) for s in sections for b in s.blocks):
+        pairs = _literal_qa(rec, text)
+        if pairs:
+            return pairs
 
-    if has_code:
-        # ---------------------------------------------------------- code docs
-        base_topic = derive_topic_label(rec)
-        part = 0
-        heading_stack: list[str] = []
-        for i, (prose, lang, code, start, end) in enumerate(fences):
-            instruction = _clean_instruction(
-                prose.strip().split("\n\n")[-1] if prose.strip() else "")
-            heading_m = None
-            for hm in HEADING_RE.finditer(prose):
-                heading_m = hm
-                level = len(hm.group(1))
-                title_txt = hm.group(2).strip()
-                # maintain a real heading hierarchy (level = # count)
-                heading_stack = heading_stack[:max(0, level - 1)]
-                heading_stack.append(title_txt)
-            section = heading_m.group(2).strip() if heading_m else ""
-            section_path = " > ".join(heading_stack[-4:])
-            is_code = (bool(code) and len(code) >= MIN_CODE_CHARS
-                       and code.count("\n") + 1 >= MIN_CODE_LINES)
-            if is_code:
-                part += 1
-                fields: dict[str, Any] = {
-                    "code": code.strip("\n"),
-                    "code_language": _norm_lang(
-                        lang or rec.extraction.get("code_language", "")),
-                }
-                if instruction and len(instruction) >= 15:
-                    fields["instruction"] = instruction
-                    rtype = "coding_qa"
-                else:
-                    rtype = "code"
-                # generic section headings ("Usage", "Installation") are
-                # poor semantic titles: fall back to the deepest
-                # non-generic ancestor in the heading path, then the
-                # content-derived base topic
-                child_topic = section or base_topic
-                if section and section.lower() in _generic_headings():
-                    non_generic = [h for h in heading_stack
-                                   if h.lower() not in _generic_headings()]
-                    child_topic = (" > ".join(non_generic[-2:])
-                                   if non_generic else base_topic)
-                    subtopic_txt = (section + " (" + non_generic[-1] + ")"
-                                    if non_generic else section)
-                else:
-                    subtopic_txt = section
-                child = _child(rec, rtype, fields, part,
-                               topic=child_topic,
-                               subtopic=subtopic_txt or "",
-                               section_path=section_path)
-                level, conf, dreasons = classify_difficulty(
-                    instruction, fields["code"], rtype)
+    base_topic = derive_topic_label(rec)
+    children: list[Record] = []
+    pending: list[Section] = []
+    dropped: Counter = Counter()
+
+    def flush_prose() -> None:
+        chunks, lost = _doc_chunks(pending, chunk_max, chunk_min)
+        dropped.update(lost)
+        pending.clear()
+        for path, body in chunks:
+            body, actions = trim_incomplete(body)
+            topic, subtopic = _labels(path, base_topic)
+            child = _child(rec, "docs_chunk",
+                           {"section": path[-1] if path else "", "body": body},
+                           len(children) + 1, topic=topic, subtopic=subtopic,
+                           section_path=" > ".join(path[-4:]))
+            level, conf, reasons = classify_difficulty(body, "", "docs_chunk")
+            if level:
                 child.difficulty = level
                 child.checks["difficulty_evidence"] = {
-                    "level": level, "confidence": conf,
-                    "reasons": dreasons}
-                if rtype == "coding_qa":
-                    # explanation: prose paragraph following the code block
-                    following = (fences[i + 1][0].strip()
-                                 if i + 1 < len(fences) else "")
-                    if following:
-                        expl = re.sub(r"\s+", " ", following.split("\n\n")[0])
-                        if 20 <= len(expl) <= 2000:
-                            child.fields["explanation"] = expl[:2000]
-                children.append(child)
-            elif prose and len(prose.strip()) >= min_prose:
-                part += 1
-                body = prose.strip()
-                qa = _qa_from_prose(body)
-                if qa is not None:
-                    children.append(_child(
-                        rec, "qa", qa, part, topic=qa["question"][:80],
-                        subtopic=section or base_topic,
-                        section_path=section_path))
-                else:
-                    # chunk completeness: trim mid-sentence edges; when the
-                    # remainder would be too small the cleaner quarantines
-                    trimmed, actions = trim_incomplete(body)
-                    if trimmed != body:
-                        body = trimmed
-                        _child_note = {"chunk_actions": actions}
-                    else:
-                        _child_note = {}
-                    ch = _child(
-                        rec, "docs_chunk", {"section": section or "",
-                                            "body": body},
-                        part, topic=section or base_topic,
-                        subtopic=section or "",
-                        section_path=section_path)
-                    if _child_note:
-                        ch.checks.setdefault("chunk_evidence", {})
-                        ch.checks["chunk_evidence"].update(_child_note)
-                    children.append(ch)
-        if children:
+                    "level": level, "confidence": conf, "reasons": reasons}
+            if any(a.startswith("trimmed") for a in actions):
+                child.checks["chunk_evidence"] = {"chunk_actions": actions}
+            children.append(child)
+
+    i = 0
+    while i < len(sections):
+        section = sections[i]
+        i += 1
+        if is_boilerplate_path(section.path):
+            flush_prose()
+            dropped["boilerplate_section"] += bool(section.blocks)
+            continue
+        if section.heading.endswith("?") and len(section.heading) >= 12:
+            # the answer is the section including its subsections
+            parts = [section.text(include_heading=False)]
+            end = i
+            while end < len(sections) and sections[end].level > section.level:
+                parts.append(sections[end].text())
+                end += 1
+            answer = "\n\n".join(p for p in parts if p).strip()
+            if len(answer) >= 40 and not is_link_list(answer):
+                flush_prose()
+                i = end
+                parent_topic = _labels(section.path[:-1], base_topic)[0]
+                children.append(_child(
+                    rec, "qa", {"question": section.heading[:500],
+                                "answer": answer[:20000]},
+                    len(children) + 1, topic=section.heading[:80],
+                    subtopic=parent_topic,
+                    section_path=" > ".join(section.path[-4:])))
+                continue
+        if any(_qualifies(b) for b in section.blocks):
+            examples = _code_examples(section)
+            if examples is not None:
+                flush_prose()
+                for example in examples:
+                    children.append(_code_child(rec, section, example,
+                                                len(children) + 1,
+                                                base_topic))
+                continue
+        if section.blocks:
+            pending.append(section)
+
+    # a document that is one small prose section stays itself
+    whole = (not children and len(sections) == 1 and pending
+             and len(text) <= chunk_max and not is_link_list(text))
+    if not whole:
+        flush_prose()
+        if dropped := +dropped:
+            rec.checks["dropped_sections"] = dict(dropped)
+        if children or dropped:
             return children
-
-    # ------------------------------------------------------------ QA pairs
-    qa_children: list[Record] = []
-    # (code docs handled above; pure-QA docs take this path)
-    for m in Q_HEADING_RE.finditer(text):
-        question = m.group(2).strip()
-        if len(question) < 12:
-            continue
-        answer_start = m.end()
-        next_heading = Q_HEADING_RE.search(text, answer_start)
-        answer = text[answer_start:next_heading.start() if next_heading
-                      else len(text)].strip()
-        answer = re.sub(r"\n{3,}", "\n\n", answer)
-        if len(answer) < 40:
-            continue
-        qa_children.append(_child(
-            rec, "qa",
-            {"question": question[:500], "answer": answer[:20000]},
-            len(qa_children) + 1,
-            topic=question[:80], subtopic=derive_topic_label(rec),
-            section_path=question[:120]))
-    if len(qa_children) >= 1 and not has_code:
-        return qa_children
-
-    # literal Q:/A: pairs
-    lit = list(QA_LITERAL_RE.finditer(text))
-    if lit and not has_code:
-        out: list[Record] = []
-        for m in lit:
-            q, a = m.group(1).strip(), m.group(2).strip()
-            if len(q) >= 12 and len(a) >= 40:
-                out.append(_child(rec, "qa",
-                                  {"question": q[:500], "answer": a[:20000]},
-                                  len(out) + 1, topic=q[:80],
-                                  subtopic=derive_topic_label(rec)))
-        if out:
-            return out
-
-    # ------------------------------------------------- unstructured document
     if rec.record_type == "document" and len(text) >= min_prose:
         rec.record_type = "docs_chunk"
         if not rec.topic or rec.topic == (rec.extraction or {}).get("prompt"):
             rec.topic = derive_topic_label(rec)
         rec.fields.setdefault("section", "")
-        return [rec]
     return [rec]
-
-
-def _qa_from_prose(prose: str) -> dict[str, Any] | None:
-    """A prose segment under a question heading becomes a QA record."""
-    m = Q_HEADING_RE.search(prose)
-    if not m:
-        return None
-    question = m.group(2).strip()
-    answer = prose[m.end():].strip()
-    answer = re.sub(r"\n{3,}", "\n\n", answer)
-    if len(question) < 12 or len(answer) < 40:
-        return None
-    return {"question": question[:500], "answer": answer[:20000]}
 
 
 def _norm_lang(lang: str) -> str:
@@ -381,7 +403,8 @@ def _child(parent: Record, record_type: str, fields: dict[str, Any],
                                     parent.extraction["original_heading"])
     # honest per-record language: code language from content when the fence
     # did not declare one; prose language via script/stopword heuristic
-    lang_ev: dict[str, Any] = {}
+    lang_ev: dict[str, Any] = dict(child.checks.get("language_evidence")
+                                   or {})
     if record_type in ("code", "coding_qa", "code_completion"):
         declared = str(fields.get("code_language", "") or "")
         lang, conf = detect_code_language(fields.get("code", "") or "",
@@ -394,11 +417,10 @@ def _child(parent: Record, record_type: str, fields: dict[str, Any],
         plang, pconf = detect_prose_language(text)
         if plang and plang != "unknown":
             child.language = plang
-            lang_ev["prose_language_confidence"] = pconf
         else:
             child.language = ""
-            lang_ev["prose_language"] = "unknown"
             lang_ev["reason"] = "low_confidence_no_guess"
+        lang_ev.update(prose_language=plang or "none", confidence=pconf)
     if lang_ev:
         child.checks["language_evidence"] = lang_ev
     child.finalize()

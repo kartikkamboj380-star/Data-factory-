@@ -76,6 +76,9 @@ def _build_config(args: argparse.Namespace) -> Config:
     if getattr(args, "adapter", None):
         overrides.setdefault("export", {})
         overrides["export"]["adapter_format"] = args.adapter
+    if getattr(args, "include_unknown_license", False):
+        overrides.setdefault("export", {})
+        overrides["export"]["include_unknown_license"] = True
     if getattr(args, "record_types", None):
         overrides["record_types"] = [t.strip() for t in
                                      args.record_types.split(",") if t.strip()]
@@ -460,6 +463,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--cache-dir", default=None, dest="cache_dir")
     sp.add_argument("--max-cache-size", default=None, dest="max_cache_size")
     sp.add_argument("--no-robots", action="store_true", dest="no_robots")
+    sp.add_argument("--include-unknown-license", action="store_true",
+                    help="keep records with unknown licenses (internal use)")
     sp.add_argument("--config", default=None, help="config YAML path")
     sp.add_argument("--log-level", default=None,
                     choices=["DEBUG", "INFO", "WARNING", "ERROR"])
@@ -523,10 +528,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="hardware mode")
     sp.add_argument("--max-ram-mb", type=int, default=None,
                     dest="max_ram_mb")
+    sp.add_argument("--include-unknown-license", action="store_true",
+                    help="keep records with unknown licenses (internal use; "
+                         "they are marked redistributable=false)")
     add_common(sp)
     sp.set_defaults(func=cmd_run)
 
     sp = sub.add_parser("resume", help="resume a paused/failed job")
+    sp.add_argument("--include-unknown-license", action="store_true",
+                    help="keep records with unknown licenses (internal use)")
     add_common(sp)
     sp.set_defaults(func=cmd_resume)
 

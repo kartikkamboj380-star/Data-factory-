@@ -178,10 +178,13 @@ def test_cross_source_corroboration(tmp_path):
     fact = ("The GIL in CPython is a mutex that protects access to Python "
             "objects, ensuring that only one thread executes Python byte "
             "code at a time in the standard implementation.")
-    # two independent hosts asserting the same fact sentence
+    # two independently written pages asserting the same fact sentence
+    other = ("Threads in this runtime are scheduled by the operating system "
+             "and 2 of them rarely execute at once. Multiprocessing is one "
+             "way around that limit for programs that are bound by the CPU.")
     a = _rec(BASE_TEXT + " " + fact, url="https://site-a.org/x",
              source_provider="web", http_status=200)
-    b = _rec(BASE_TEXT + " " + fact + " More text here for length.",
+    b = _rec(other + " " + fact,
              url="https://site-b.org/y", source_provider="web",
              http_status=200)
     v.index_facts([a, b])
@@ -191,4 +194,27 @@ def test_cross_source_corroboration(tmp_path):
     assert out2.verdict == "VERIFIED"
     assert any("corroborated_by" in r for r in out2.verdict_reasons)
     assert v.summary.corroborated >= 1
+    v.close()
+
+
+def test_mirrors_and_shared_boilerplate_are_not_corroboration(tmp_path):
+    """v0.4.0 marked a README published on both GitHub and PyPI VERIFIED."""
+    v = Verifier(QualityConfig(), tmp_path / "v.db")
+    boiler = ("This project is licensed under the MIT License, see the "
+              "LICENSE file for details about what is allowed.")
+    github = _rec(BASE_TEXT + " " + boiler, url="https://github.com/o/tool",
+                  source_provider="github", source_id="o/tool",
+                  http_status=200)
+    # same project on the registry
+    pypi = _rec(BASE_TEXT + " " + boiler, url="https://pypi.org/pypi/tool",
+                source_provider="pypi", source_id="tool", http_status=200)
+    # an unrelated page copying the text verbatim
+    copy = _rec(BASE_TEXT, url="https://copies.example.net/tool",
+                source_provider="web", http_status=200)
+    unrelated = _rec("Sorting is stable in this language. " + boiler,
+                     url="https://other.example.com/z",
+                     source_provider="web", http_status=200)
+    v.index_facts([github, pypi, copy, unrelated])
+    assert v.corroborated_hosts(github) == set()
+    assert v.verify_one(github).verdict == "LIKELY"
     v.close()
