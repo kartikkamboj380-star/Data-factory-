@@ -24,9 +24,10 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..clean.dedup import MinHasher
 from ..clean.quality_checks import (
@@ -34,7 +35,6 @@ from ..clean.quality_checks import (
     stale_python2_scan,
 )
 from ..config import QualityConfig
-from ..quality.policy import allows_derivatives
 from ..quality.verifier import Verifier
 from ..records import Record
 
