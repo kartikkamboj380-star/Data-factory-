@@ -36,9 +36,36 @@ GENERIC_HEADINGS = {
 }
 
 
+# project housekeeping: a heading built only from these words (plus filler)
+# describes the project, not a learnable topic ("Citing and credits",
+# "Developed By", "How to cite")
+_META_HEADING_WORDS = frozenset({
+    "acknowledgement", "acknowledgements", "acknowledgment",
+    "acknowledgments", "author", "authors", "backers", "badges", "badge",
+    "buy", "citation", "citations", "cite", "cited", "citing", "code",
+    "conduct",
+    "contributors", "contributor", "copyright", "credits", "credit",
+    "developed", "donate", "donations", "donation", "funding", "get",
+    "licence", "licensing", "maintained", "maintainers", "maintainer",
+    "order", "references", "reference", "sponsors", "sponsor", "sponsoring",
+    "star", "stargazers", "support", "supported", "thanks", "thank",
+})
+_META_FILLER_WORDS = frozenset({
+    "a", "about", "an", "and", "book", "by", "for", "how", "in", "of", "on",
+    "our", "project",
+    "repo", "repository", "the", "this", "to", "us", "what", "who", "with",
+    "you", "your",
+})
+
+
 def is_generic_heading(heading: str) -> bool:
     """"Usage:", "🚀 Quick Start" and the like name no topic."""
-    return re.sub(r"^[\W_]+|[\W_]+$", "", heading.lower()) in GENERIC_HEADINGS
+    if re.sub(r"^[\W_]+|[\W_]+$", "", heading.lower()) in GENERIC_HEADINGS:
+        return True
+    words = re.findall(r"[a-z0-9]+", heading.lower())
+    return bool(words) and any(w in _META_HEADING_WORDS for w in words) \
+        and all(w in _META_HEADING_WORDS or w in _META_FILLER_WORDS
+                for w in words)
 
 # ------------------------------------------------------- code-language hints
 _SHELL_RE = re.compile(

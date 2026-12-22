@@ -149,6 +149,10 @@ _RST_LINK_RE = re.compile(r"`([^`<]+?)\s*<([^>`]+)>`__?")
 _RST_LITERAL_RE = re.compile(r"``(.+?)``", re.S)
 # a trailing "_" never starts an identifier: "`x`s __get__" is not a reference
 _RST_REF_RE = re.compile(r"`([^`\n]+)`__?(?![\w`])")
+# a bare "name_" reference (no backticks) to a hyperlink target
+_RST_BARE_REF_RE = re.compile(r"(?<![\w`])([\w][\w-]*)_(?![\w])")
+_RST_TARGET_RE = re.compile(r"^\.\.\s+_([^:`]+):\s*(\S+)\s*$",
+                            re.MULTILINE)
 # numbered references read as "[1]"; auto-numbered and symbol ones are dropped
 _RST_FOOTNOTE_REF_RE = re.compile(r"(\s*)\[(#[\w-]*|\d+|\*)\]_")
 _RST_SIMPLE_BORDER_RE = re.compile(r"^=+(?:[ \t]+=+)+[ \t]*$")
@@ -260,15 +264,31 @@ def _rst_role(m: re.Match, labels: dict[str, str]) -> str:
     return f"`{target}`" if role in _CODE_ROLES else target
 
 
-def _rst_inline(line: str, labels: dict[str, str]) -> str:
+def _rst_inline(line: str, labels: dict[str, str],
+                targets: dict[str, str] | None = None) -> str:
+    targets = targets or {}
+
+    def _ref(m: re.Match[str]) -> str:
+        name = " ".join(m.group(1).lower().split())
+        if name in targets:
+            return f"[{m.group(1)}]({targets[name]})"
+        if name in labels:
+            return labels[name]
+        return m.group(1) if m.group(0).endswith("_") else m.group(0)
+
     line = _RST_FOOTNOTE_REF_RE.sub(
         lambda m: f"{m.group(1)}[{m.group(2)}]" if m.group(2).isdigit() else "",
         line)
     line = _RST_ROLE_RE.sub(lambda m: _rst_role(m, labels), line)
     line = _RST_LINK_RE.sub(r"[\1](\2)", line)
     line = _RST_LITERAL_RE.sub(r"`\1`", line)
-    line = _RST_REF_RE.sub(lambda m: m.group(1)
-                           if m.group(0).endswith("_") else m.group(0), line)
+    def _bare_ref(m: re.Match[str]) -> str:
+        name = " ".join(m.group(1).lower().split())
+        return f"[{m.group(1)}]({targets[name]})" if name in targets \
+            else m.group(0)
+
+    line = _RST_REF_RE.sub(_ref, line)
+    line = _RST_BARE_REF_RE.sub(_bare_ref, line)
     return _DOUBLED_THE_RE.sub("the", line)
 
 
@@ -582,15 +602,18 @@ def rst_to_markdown(text: str,
     lines = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8)
     lines = lines.split("\n")
     known = {**(labels or {}), **rst_labels(text)}
+    targets = {" ".join(m.group(1).lower().split()): m.group(2)
+               for m in _RST_TARGET_RE.finditer(text)}
     subs = dict(substitutions or {})
     for m in _RST_SUBSTITUTION_DEF_RE.finditer(text):
-        subs[m.group(1)] = (_rst_inline(" ".join(m.group(3).split()), known)
+        subs[m.group(1)] = (_rst_inline(" ".join(m.group(3).split()), known,
+                                        targets)
                             if m.group(2) == "replace" else "")
     while lines and (not lines[0].strip() or _RST_FIELD_RE.match(lines[0])):
         lines.pop(0)                  # file-level field list (":tocdepth:")
     body = "\n".join(_rst_body(lines, []))
     body = "".join(part if is_code
-                   else _substitute(_rst_inline(part, known), subs)
+                   else _substitute(_rst_inline(part, known, targets), subs)
                    for is_code, part in _split_fences(body))
     return _BLANK_RUN_RE.sub("\n\n", body).strip()
 

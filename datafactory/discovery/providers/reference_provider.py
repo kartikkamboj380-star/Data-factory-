@@ -34,9 +34,18 @@ RAW = "https://raw.githubusercontent.com"
 _SUFFIXES = (".md", ".rst")
 _MAX_FILE_BYTES = 400_000
 _MAX_INCLUDES, _MAX_INCLUDE_BYTES = 60, 100_000
-_REF_TARGET_RE = re.compile(r":ref:`(?:[^`<]*<)?([^`<>]+?)>?`")
 # GitBook-style includes of program files
 _INCLUDE_RE = re.compile(rb'\{%\s*include\s+"([^"\n]+)"\s*%\}')
+# Sphinx inclusions: the example file behind a lead-in paragraph
+_RST_INCLUDE_RE = re.compile(
+    rb"(?m)^[ \t]*\.\.[ \t]+(literalinclude|include)::[ \t]*(\S+)[ \t]*\n"
+    rb"(?:[ \t]+:[^\n]*\n)*")
+_INCLUDE_LANGS = {".py": "python", ".pycon": "pycon", ".pyx": "cython",
+                  ".txt": "text", ".rst": "rst", ".md": "markdown",
+                  ".json": "json", ".yaml": "yaml", ".yml": "yaml",
+                  ".toml": "toml", ".sh": "bash", ".c": "c", ".h": "c",
+                  ".cpp": "cpp", ".js": "javascript", ".java": "java",
+                  ".rb": "ruby", ".go": "go", ".rs": "rust"}
 
 
 @register_provider("reference")
@@ -90,6 +99,9 @@ class ReferenceProvider(SourceProvider):
                 if path.endswith(".md") and _INCLUDE_RE.search(res.body):
                     return path, await self._resolve_includes(
                         repo, ref, path, res.body, ctx)
+                if path.endswith(".rst") and _RST_INCLUDE_RE.search(res.body):
+                    return path, await self._resolve_rst_includes(
+                        repo, ref, path, res.body, ctx)
             return path, res.body
 
         labels: dict[str, str] = {}
@@ -110,8 +122,6 @@ class ReferenceProvider(SourceProvider):
 
     def _item(self, source: dict[str, Any], repo: str, ref: str, path: str,
               body: bytes, labels: dict[str, str]) -> RawItem:
-        text = body.decode("utf-8", "replace")
-        targets = {t.strip().lower() for t in _REF_TARGET_RE.findall(text)}
         return RawItem(
             url=f"https://github.com/{repo}/blob/{ref}/{path}",
             provider=self.name, body=body,
@@ -122,7 +132,7 @@ class ReferenceProvider(SourceProvider):
                 "path": path,
                 "license": str(source.get("license", "")),
                 "license_url": str(source.get("license_url", "")),
-                "rst_labels": {t: labels[t] for t in targets if t in labels},
+                "rst_labels": dict(labels),
                 "rst_substitutions": dict(source.get("substitutions", {})),
             })
 
@@ -140,6 +150,47 @@ class ReferenceProvider(SourceProvider):
                 files[target] = html.escape(
                     res.body.decode("utf-8", "replace"), quote=False).encode()
         return _INCLUDE_RE.sub(lambda m: files.get(m.group(1), b""), body)
+
+    async def _resolve_rst_includes(self, repo: str, ref: str, path: str,
+                                    body: bytes,
+                                    ctx: DiscoveryContext) -> bytes:
+        """Inline ``.. include::`` / ``.. literalinclude::`` targets.
+
+        ``literalinclude`` becomes a code block (its prose lead-in would
+        otherwise promise an example that is not there); ``include``
+        inserts the fragment's reStructuredText as-is.
+        """
+        repl: dict[bytes, bytes] = {}
+
+        async def expand(m: re.Match[bytes]) -> None:
+            kind, target = m.group(1), m.group(2)
+            if target in repl:
+                return
+            name = posixpath.normpath(posixpath.join(
+                posixpath.dirname(path), target.decode("utf-8", "replace")))
+            if name.startswith(("..", "/")):
+                repl[target] = b"\n"
+                return
+            res = await self._fetch_file(repo, ref, name, ctx)
+            if not res.ok or len(res.body) > _MAX_INCLUDE_BYTES:
+                repl[target] = b"\n"
+                return
+            text = res.body.decode("utf-8", "replace").replace("\r\n", "\n")
+            if kind == b"include" and name.endswith((".rst", ".txt")):
+                repl[target] = (text.strip("\n") + "\n\n").encode()
+                return
+            lang = (_INCLUDE_LANGS.get(posixpath.splitext(name)[1].lower())
+                    or "text")
+            indented = "\n".join("    " + ln if ln.strip() else ""
+                                  for ln in text.strip("\n").split("\n"))
+            repl[target] = (f"\n.. code-block:: {lang}\n\n{indented}\n\n"
+                            ).encode()
+
+        matches = list(_RST_INCLUDE_RE.finditer(body))[:_MAX_INCLUDES]
+        for m in matches:
+            await expand(m)
+        return _RST_INCLUDE_RE.sub(
+            lambda m: repl.get(m.group(2), b"\n"), body)
 
     async def _fetch_file(self, repo: str, ref: str, path: str,
                           ctx: DiscoveryContext) -> Any:

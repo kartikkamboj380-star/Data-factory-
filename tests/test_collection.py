@@ -309,3 +309,32 @@ async def test_a_failed_search_is_reported_as_a_failure():
     with pytest.raises(SearchFailed, match="ConnectError"):
         async for _item in GitlabProvider().discover(ctx):
             pass
+
+
+def test_reference_provider_resolves_rst_includes():
+    base = f"{API}/repos/o/docs/contents"
+    page = (b"Examples\n========\n\n"
+            b"First, create the message object like this:\n\n"
+            b".. literalinclude:: ../includes/msg.py\n"
+            b"   :lines: 1-20\n\n"
+            b"Some concluding prose explains the result in more detail "
+            b"here for the reader.\n\n"
+            b".. include:: frag.rst\n")
+    fetcher = FakeFetcher({
+        f"{base}/Doc/examples.rst?ref=v1": page,
+        f"{base}/includes/msg.py?ref=v1":
+            b"from email.message import EmailMessage\n\n"
+            b"msg = EmailMessage()\n",
+        f"{base}/Doc/frag.rst?ref=v1": b"Included fragment text.\n",
+    })
+    sources = [{"topics": ("demo",), "repo": "o/docs", "ref": "v1",
+                "paths": ("Doc/examples.rst",), "license": "PSF-2.0"}]
+    ctx = DiscoveryContext(fetcher=fetcher, config=Config(), topic="demo",
+                           provider_options={"sources": sources})
+    items = _discover("reference", ctx)
+    assert len(items) == 1
+    [record] = extract_records_from_raw(items[0])
+    assert "msg = EmailMessage()" in record.text
+    assert "literalinclude" not in record.text
+    assert ":lines:" not in record.text
+    assert "Included fragment text." in record.text

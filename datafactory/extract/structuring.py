@@ -143,9 +143,12 @@ def derive_topic_label(rec: Record, max_len: int = 80) -> str:
         return cand
     # last resort: derive from the first meaningful content sentence
     for sent in re.split(r"(?<=[.!?])\s+|\n+", (rec.text or "")):
+        sent = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", sent.strip())
+        sent = re.sub(r"<[^>]+>", " ", sent).replace("`", "")
         sent = sent.strip().lstrip("#*- ")
         words = sent.split()
-        if len(words) >= 5 and not is_generic_heading(sent):
+        if (len(words) >= 5 and not is_generic_heading(sent)
+                and not _is_project_name(sent, rec)):
             label = " ".join(words[:10]).rstrip(":,;")
             return label[:max_len - 3].rstrip() + ("..." if len(words) > 10
                                                    else "")
@@ -159,7 +162,17 @@ def _is_project_name(heading: str, rec: Record) -> bool:
     if rec.source_provider in CURATED_PROVIDERS and not re.search(r"[-_]", name):
         return False
     slug = re.sub(r"[\W_]+", "", name).lower()
-    return bool(slug) and re.sub(r"[\W_]+", "", heading).lower() == slug
+    if slug and re.sub(r"[\W_]+", "", heading).lower() == slug:
+        return True
+    # "particle swarm optimization - simple" for repo
+    # "nathanrooy/particle-swarm-optimization": the name plus a short tail
+    repo_words = re.findall(r"[a-z0-9]+", name.lower())
+    head_words = re.findall(r"[a-z0-9]+", heading.lower())
+    if not repo_words or not 0 < len(head_words) - len(repo_words) <= 4:
+        return False
+    n = len(repo_words)
+    return any(head_words[i:i + n] == repo_words
+               for i in range(len(head_words) - n + 1))
 
 
 def estimate_difficulty(text: str, code: str = "",

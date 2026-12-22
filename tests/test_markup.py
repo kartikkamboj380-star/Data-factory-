@@ -324,3 +324,14 @@ def test_headerless_tables_do_not_promote_a_data_row():
     assert "|  |  |\n| --- | --- |\n| foo | bar |" in out
     assert "|  |  |\n| --- | --- |\n| a | b |\n| c | d |" in out
     assert out.count("|  |  |") == 3
+
+
+def test_hyperlink_targets_resolve_bare_and_backticked_references():
+    out = rst_to_markdown(
+        "See the documentation_ and `numpy`_ for details; the "
+        "mangle_from_ method stays.\n\n"
+        ".. _documentation: https://example.org/docs\n"
+        ".. _numpy: https://numpy.org\n")
+    assert "[documentation](https://example.org/docs)" in out
+    assert "[numpy](https://numpy.org)" in out
+    assert "mangle_from_ method stays" in out
