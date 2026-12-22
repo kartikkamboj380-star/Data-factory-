@@ -61,6 +61,7 @@ _VERSION_HEADING_RE = re.compile(
     r"^\[?(?:version\s+)?v?\d+\.\d+[\w.]*\]?\s*(?:[-–—:(]\s*)?"
     r"\d{4}-\d{2}-\d{2}\)?$|^v\d+\.\d+(?:\.\d+)*$", re.I)
 # "2.2.1 Definition", "3. Loops": section numbers are not part of the title
+_LEADING_EMOJI_RE = re.compile("^[\\U0001F300-\\U0001FAFF\u2600-\u27BF\uFE0F ]+")
 _SECTION_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)+\.?|\d+\.)\s+")
 _HEADING_CODE_RE = re.compile(r"(`+[^`]*`+)")
 # *bold* or _italic_ words; not the underscores inside identifiers
@@ -106,7 +107,8 @@ def _plain_heading(title: str) -> str:
         part.strip("`") if part.startswith("`")
         else _EMPHASIS_RE.sub(r"\2", part)
         for part in _HEADING_CODE_RE.split(title))
-    return _SECTION_NUMBER_RE.sub("", title.strip())
+    title = _LEADING_EMOJI_RE.sub("", title.strip())
+    return _SECTION_NUMBER_RE.sub("", title).rstrip(":").rstrip()
 
 
 def split_sections(text: str) -> list[Section]:
@@ -226,6 +228,10 @@ def split_blocks(blocks: list[Block], max_chars: int) -> list[list[Block]]:
     for block in blocks:
         if block.kind == "prose" and len(block.text) > max_chars:
             units.extend(_split_prose(block, max_chars))
+        elif (units and block.kind == units[-1].kind == "prose"
+                and block.text.startswith(("  ", "\t"))     # part of the item
+                and len(units[-1].text) + len(block.text) + 2 <= max_chars):
+            units[-1] = Block("prose", f"{units[-1].text}\n\n{block.text}")
         else:
             units.append(block)
     groups: list[list[Block]] = []

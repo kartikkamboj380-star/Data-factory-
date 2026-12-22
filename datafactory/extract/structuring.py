@@ -110,15 +110,15 @@ def derive_topic_label(rec: Record, max_len: int = 80) -> str:
     derived from the first meaningful sentence instead, and the original
     heading stays available in record metadata.
     """
-    from ..quality.content_analysis import GENERIC_HEADINGS
+    from ..quality.content_analysis import is_generic_heading
     candidates: list[str] = []
     # headings inside the text are the most specific signal (not the "#"
     # comments of code blocks)
     headings = [s.heading for s in split_sections(rec.text or "")
                 if s.heading and not _is_project_name(s.heading, rec)]
-    specific = [h for h in headings if h.lower() not in GENERIC_HEADINGS]
+    specific = [h for h in headings if not is_generic_heading(h)]
     candidates.extend(h for h in specific if 4 <= len(h) <= max_len)
-    generic = [h for h in headings if h.lower() in GENERIC_HEADINGS]
+    generic = [h for h in headings if is_generic_heading(h)]
     if specific:
         for g in generic[:1]:
             rec.extraction.setdefault("original_heading", g)
@@ -145,7 +145,7 @@ def derive_topic_label(rec: Record, max_len: int = 80) -> str:
     for sent in re.split(r"(?<=[.!?])\s+|\n+", (rec.text or "")):
         sent = sent.strip().lstrip("#*- ")
         words = sent.split()
-        if len(words) >= 5 and sent.lower() not in GENERIC_HEADINGS:
+        if len(words) >= 5 and not is_generic_heading(sent):
             label = " ".join(words[:10]).rstrip(":,;")
             return label[:max_len - 3].rstrip() + ("..." if len(words) > 10
                                                    else "")
@@ -313,7 +313,7 @@ def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
     for i, code in enumerate(codes):
         before, after = gaps[i], gaps[i + 1]
         instruction = _clean_instruction(before[-1]) if before else ""
-        if not before and section.heading.lower() not in _generic_headings():
+        if not before and not _is_generic(section.heading):
             instruction = section.heading
         unused += before[:-1] if i == 0 else []
         is_last = i == len(codes) - 1
@@ -339,7 +339,7 @@ def _document_title(rec: Record, sections: list[Section]) -> str:
     if rec.source_provider not in CURATED_PROVIDERS:
         return ""            # a README's title is usually the project name
     titles = [s.heading for s in sections if s.level == 1 and s.heading]
-    if len(titles) != 1 or titles[0].lower() in _generic_headings():
+    if len(titles) != 1 or _is_generic(titles[0]):
         return ""
     name = (rec.source_id or "").rsplit("/", 1)[-1]
     if re.sub(r"\W|_", "", titles[0]).lower() == re.sub(r"\W|_", "", name).lower():
@@ -353,7 +353,7 @@ def _labels(path: tuple[str, ...], base_topic: str,
     and project names.  With a ``document`` title that is the topic and the
     section the subtopic."""
     def is_label(heading: str) -> bool:
-        return (heading.lower() not in _generic_headings()
+        return (not _is_generic(heading)
                 and not _is_project_name(heading, rec))
 
     section = path[-1] if path else ""
@@ -717,10 +717,10 @@ def _norm_lang(lang: str) -> str:
     return aliases.get(lang, lang)
 
 
-def _generic_headings() -> frozenset[str]:
-    """Generic headings (lazy import to avoid a circular dependency)."""
-    from ..quality.content_analysis import GENERIC_HEADINGS
-    return GENERIC_HEADINGS
+def _is_generic(heading: str) -> bool:
+    """Generic heading (lazy import to avoid a circular dependency)."""
+    from ..quality.content_analysis import is_generic_heading
+    return is_generic_heading(heading)
 
 
 def _child(parent: Record, record_type: str, fields: dict[str, Any],

@@ -465,3 +465,31 @@ def test_dangling_lead_ins_are_trimmed():
     [rec] = structure_records(_doc(text, "reference"), teaching=True,
                               example_language="python")
     assert rec.text.rstrip().endswith("The argument is the exception to raise.")
+
+
+def test_generic_headings_with_chrome_are_not_topics():
+    text = """# Tensors
+
+## 🚀 Quick Start:
+
+Create a tensor and add a second one to it, element by element:
+
+```python
+a = make_tensor([1, 2, 3])
+total = add(a, a)
+```
+"""
+    records = structure_records(_doc(text), teaching=True,
+                                example_language="python")
+    assert [(r.topic, r.subtopic) for r in records] == [
+        ("Tensors", "Quick Start (Tensors)")]
+
+
+def test_nested_list_items_stay_with_their_parent():
+    text = ("## Syntax\n\n" + "`x` matches the letter x in the pattern. " * 8
+            + "\n\n`[]`\n   Used to indicate a set of characters. In a set:"
+            "\n\n   * Characters can be listed individually, e.g. `[amk]`."
+            "\n\n   * Ranges are written with a dash, e.g. `[a-z]`.")
+    records = structure_records(_doc(text, "reference"), teaching=True,
+                                chunk_max=300)
+    assert any("In a set:" in r.text and "Ranges" in r.text for r in records)

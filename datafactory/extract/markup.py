@@ -164,8 +164,9 @@ _RST_FIELD_RE = re.compile(r"^:[\w -]+:(\s|$)")
 _RST_DOCINFO_RE = re.compile(
     r"^:(?:authors?|release|date|version|contact|copyright|organization|"
     r"address|status|tocdepth|orphan|nosearch):(\s|$)", re.I)
-_RST_SUBSTITUTION_DEF_RE = re.compile(
-    r"^\.\.\s+\|([^|\n]+)\|\s+(replace|image|unicode)::[ \t]*(.*)$", re.M)
+_RST_SUBSTITUTION_DEF_RE = re.compile(     # the text may be indented below
+    r"^\.\.\s+\|([^|\n]+)\|\s+(replace|image|unicode)::[ \t]*(.*(?:\n[ \t]+\S.*)*)$",
+    re.M)
 _CODE_SPAN_RE = re.compile(r"(`[^`\n]*`)")
 # a punctuation run on its own between blank lines is a transition, not text
 _RST_TRANSITION_RE = re.compile(r"^([=\-~^*+#.:_])\1{3,}[ \t]*$")
@@ -573,7 +574,7 @@ def rst_to_markdown(text: str,
     known = {**(labels or {}), **rst_labels(text)}
     subs = dict(substitutions or {})
     for m in _RST_SUBSTITUTION_DEF_RE.finditer(text):
-        subs[m.group(1)] = (_rst_inline(m.group(3).strip(), known)
+        subs[m.group(1)] = (_rst_inline(" ".join(m.group(3).split()), known)
                             if m.group(2) == "replace" else "")
     while lines and (not lines[0].strip() or _RST_FIELD_RE.match(lines[0])):
         lines.pop(0)                  # file-level field list (":tocdepth:")

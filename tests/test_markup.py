@@ -306,3 +306,10 @@ def test_option_and_repeated_signature_directives():
     assert "`-n N`" in out and "How many times" in out
     assert "`shake_128(data)`" in out and "`shake_256(data)`" in out
     assert ".. function" not in out
+
+
+def test_substitutions_defined_over_several_lines():
+    out = rst_to_markdown(
+        ".. |flag_r| replace::\n   Open the existing database\n   for reading.\n\n"
+        "* ``'r'``: |flag_r|\n")
+    assert "`'r'`: Open the existing database for reading." in out

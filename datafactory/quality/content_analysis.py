@@ -29,8 +29,16 @@ GENERIC_HEADINGS = {
     "index", "home", "readme", "about", "requirements", "license",
     "contributing", "changelog", "table of contents", "api", "faq",
     "navigation", "menu", "search", "documentation index", "setup",
-    "pros", "cons", "decision", "definition",
+    "pros", "cons", "decision", "definition", "quick start", "quickstart",
+    "example", "example usage", "example usages", "usage example",
+    "usage examples", "basic usage", "basic example", "basic examples",
+    "sample usage", "more examples", "how to use", "demo", "features",
 }
+
+
+def is_generic_heading(heading: str) -> bool:
+    """"Usage:", "🚀 Quick Start" and the like name no topic."""
+    return re.sub(r"^[\W_]+|[\W_]+$", "", heading.lower()) in GENERIC_HEADINGS
 
 # ------------------------------------------------------- code-language hints
 _SHELL_RE = re.compile(
