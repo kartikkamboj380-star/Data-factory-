@@ -117,6 +117,13 @@ class Orchestrator:
     def _bump(self, key: str, n: int = 1) -> None:
         self.counters_local[key] = self.counters_local.get(key, 0) + n
 
+    def _counters(self) -> dict[str, int]:
+        """Persisted totals plus the increments not flushed yet."""
+        totals = self.state.counters()
+        for key, value in self.counters_local.items():
+            totals[key] = totals.get(key, 0) + value
+        return totals
+
     def _flush_counters(self, force: bool = False) -> None:
         now = time.monotonic()
         # while a batch is uncommitted its counters stay in memory, so a
@@ -244,7 +251,7 @@ class Orchestrator:
     def _agent_progress(self) -> dict[str, Any]:
         return {
             "phase": self.state.get_phase(),
-            "counters": {**self.state.counters(), **self.counters_local},
+            "counters": self._counters(),
             "stages_bytes": {s.value: stage_bytes(self.workdir, s)
                              for s in Stage},
             "frontier": self.state.frontier_counts(),
@@ -555,11 +562,9 @@ class Orchestrator:
         # extracted-record expansion is a documented transformation
         self.metrics.stage_accept("collect", records=1)
         if len(records) > 1:
-            note = self.metrics.stage("collect").notes
-            if "extract_expansion" not in note:
-                note.append(
-                    "extract_expansion: 1 item -> N extracted records "
-                    "(counted via extracted_records metric)")
+            self.metrics.note_once(
+                "collect", "extract_expansion: 1 item -> N extracted records "
+                "(counted via extracted_records metric)")
 
         self._clean_batch.extend(records)
         self._pending_items.append(done)
@@ -621,10 +626,8 @@ class Orchestrator:
             n_children = sum(v for k, v in result.stats.items()
                              if k.startswith("typed:"))
             self.metrics.bump("structured_children", n_children)
-            if "children_expansion" not in self.metrics.stage(
-                    "clean").notes:
-                self.metrics.stage("clean").notes.append(
-                    "children_expansion: 1 parent -> N typed children")
+            self.metrics.note_once(
+                "clean", "children_expansion: 1 parent -> N typed children")
         self._verifier.index_facts(result.kept)
         for rec in [r for r, _reasons in result.rejected] + result.dropped:
             rec.text = rec.text[:2000]   # bounded reject log (disk safety)
@@ -809,7 +812,7 @@ class Orchestrator:
         if self._verifier is not None:
             verification_summary = self._verifier.summary.to_dict()
 
-        counters = {**self.state.counters(), **self.counters_local}
+        counters = self._counters()
         cleaning_stats = {(k[6:] if k.startswith("clean_") else k): v
                           for k, v in counters.items()
                           if k.startswith("clean_")}
