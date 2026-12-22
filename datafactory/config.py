@@ -88,7 +88,7 @@ class QualityConfig:
     min_word_count: int = 40
     max_boilerplate_ratio: float = 0.55
     near_dup_threshold: float = 0.85     # Jaccard similarity considered duplicate
-    minhash_num_perm: int = 64
+    minhash_num_perm: int = 128
     minhash_bands: int = 16
     corroboration_min_sources: int = 2   # independent sources to mark VERIFIED
     enable_contradiction_check: bool = True

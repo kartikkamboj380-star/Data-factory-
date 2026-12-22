@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import random
 import re
-from array import array
+from collections.abc import Collection
 
 _WORD_RE = re.compile(r"[a-z0-9+#]+", re.I)
 
@@ -30,63 +30,83 @@ def tokens(text: str) -> set[str]:
     return set(_WORD_RE.findall(text.lower()))
 
 
-def jaccard(a: set[str], b: set[str]) -> float:
+def jaccard(a: set, b: Collection) -> float:
+    """``b`` may be any collection of distinct items (e.g. a stored array)."""
     if not a or not b:
         return 0.0
-    inter = len(a & b)
+    inter = len(a.intersection(b))
     return inter / (len(a) + len(b) - inter)
 
 
-class MinHasher:
-    """MinHash over word-token sets with banded LSH lookup.
+_EMPTY = 1 << 32          # above every 32-bit hash value
 
-    * ``num_perm`` signature slots, grouped into ``bands`` bands
-    * band signatures stored in sqlite; a candidate sharing a band is
-      confirmed with the *exact* Jaccard similarity of the token sets, so
-      estimation noise can never delete a record
+
+class MinHasher:
+    """MinHash signatures over word tokens with banded LSH lookup.
+
+    One-permutation hashing with "optimal densification" (Shrivastava, ICML
+    2017): one hash per token picks a bin and a value, each bin keeps its
+    minimum, and an empty bin borrows from the first non-empty bin of a fixed
+    pseudo-random order.  It estimates similarity like ``num_perm``
+    independent permutations at about a tenth of the cost.
+
+    * signature slots are grouped into ``bands`` bands
+    * band signatures are stored in sqlite, a bucket keeping every record;
+      candidates sharing the most bands are confirmed with the *exact*
+      Jaccard similarity of the token sets, so estimation noise can never
+      delete a record
     """
 
-    _MASK = (1 << 64) - 1
-    # bounds the per-token cache (~450 bytes per entry, ~23 MB when full)
-    _CACHE_CAP = 50_000
+    # bounds the per-token cache (~200 bytes per entry, ~20 MB when full)
+    _CACHE_CAP = 100_000
 
-    def __init__(self, num_perm: int = 64, bands: int = 16):
+    def __init__(self, num_perm: int = 128, bands: int = 16):
         if num_perm % bands != 0:
             raise ValueError("num_perm must be divisible by bands")
         self.num_perm = num_perm
         self.bands = bands
         self.rows = num_perm // bands
-        # Multiply-shift hash family: independent random odd a and random b
-        # per permutation.  The seed is fixed so a resumed run reproduces
-        # identical signatures.
+        # fixed seed: a resumed run reproduces identical signatures
         rng = random.Random(0x5EED)
-        self._pairs = [(rng.getrandbits(64) | 1, rng.getrandbits(64))
-                       for _ in range(num_perm)]
-        self._cache: dict[str, tuple[int, array]] = {}
+        self._probes = [rng.sample(range(num_perm), num_perm)
+                        for _ in range(num_perm)]
+        self._cache: dict[str, tuple[int, int]] = {}
 
-    def _token_entry(self, token: str) -> tuple[int, array]:
-        """(32-bit token hash, the token's value under every permutation)."""
+    def _token_entry(self, token: str) -> tuple[int, int]:
+        """(32-bit token hash, bin) from independent halves of one digest."""
         entry = self._cache.get(token)
         if entry is None:
-            th = int.from_bytes(hashlib.md5(token.encode()).digest()[:8],
-                                "big")
-            mask = self._MASK
-            entry = (th >> 32, array(
-                "I", [((a * th + b) & mask) >> 32 for a, b in self._pairs]))
+            digest = hashlib.md5(token.encode()).digest()
+            entry = (int.from_bytes(digest[:4], "big"),
+                     int.from_bytes(digest[4:8], "big") % self.num_perm)
             if len(self._cache) < self._CACHE_CAP:
                 self._cache[token] = entry
         return entry
 
     def sketch(self, text: str) -> tuple[list[int], set[int]]:
         """(MinHash signature, token-hash set) of ``text``."""
-        hs = tokens(text)
-        if not hs:
+        words = tokens(text)
+        if not words:
             return [0] * self.num_perm, set()
-        # Vocabulary repeats heavily across records, so each token is permuted
-        # once; the per-record minimum then runs in C (zip + min).
-        entries = [self._token_entry(t) for t in hs]
-        return (list(map(min, zip(*[vec for _, vec in entries]))),
-                {th for th, _ in entries})
+        sig = [_EMPTY] * self.num_perm
+        hashes = set()
+        cached = self._cache.get      # vocabulary repeats across records
+        for word in words:
+            value, slot = cached(word) or self._token_entry(word)
+            hashes.add(value)
+            if value < sig[slot]:    # noqa: PLR1730 - hot loop
+                sig[slot] = value
+        if _EMPTY in sig:
+            sig = self._densify(sig)
+        return sig, hashes
+
+    def _densify(self, sig: list[int]) -> list[int]:
+        filled = list(sig)
+        for i, value in enumerate(sig):
+            if value == _EMPTY:
+                filled[i] = next(sig[j] for j in self._probes[i]
+                                 if sig[j] != _EMPTY)
+        return filled
 
     def signature(self, text: str) -> list[int]:
         return self.sketch(text)[0]

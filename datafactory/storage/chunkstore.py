@@ -13,6 +13,7 @@ import json
 import os
 import threading
 from array import array
+from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -211,8 +212,8 @@ class DedupIndex:
             );
             CREATE TABLE IF NOT EXISTS bands (
                 band TEXT NOT NULL, sig TEXT NOT NULL, record_id TEXT NOT NULL,
-                PRIMARY KEY (band, sig)
-            );
+                PRIMARY KEY (band, sig, record_id)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS token_sets (
                 record_id TEXT PRIMARY KEY, hashes BLOB NOT NULL
             );
@@ -220,6 +221,7 @@ class DedupIndex:
         )
         self._conn.commit()
         self._lock = threading.Lock()
+        self._token_cache: OrderedDict[str, array] = OrderedDict()
         self.autocommit = autocommit
 
     def _written(self) -> None:
@@ -233,6 +235,7 @@ class DedupIndex:
     def rollback(self) -> None:
         with self._lock:
             self._conn.rollback()
+            self._token_cache.clear()
 
     def seen_exact(self, key: str) -> str | None:
         with self._lock:
@@ -247,22 +250,25 @@ class DedupIndex:
                 (key, record_id))
             self._written()
 
-    def lookup_bands(self, bands: list[str], kind: str = "") -> list[str]:
-        """Record ids sharing any band bucket (near-duplicate candidates).
+    _BUCKET_SCAN = 200      # records read from one bucket
+    _MAX_CANDIDATES = 128   # records compared per lookup
 
-        Every band is checked: one colliding-but-dissimilar record must not
-        hide a true near-duplicate that shares a later band.
+    def lookup_bands(self, bands: list[str], kind: str = "") -> list[str]:
+        """Candidate near-duplicates, most shared band buckets first.
+
+        A bucket keeps every record that landed in it: a dissimilar record
+        that arrived first must not hide a true near-duplicate.  A duplicate
+        shares many buckets while unrelated template text shares few, so
+        ranking by shared buckets finds it within a bounded number of checks.
         """
-        found: dict[str, None] = {}
+        hits: Counter[str] = Counter()
         with self._lock:
             for i, sig in enumerate(bands):
-                # (band, sig) is the primary key: an index seek, not a scan
-                row = self._conn.execute(
-                    "SELECT record_id FROM bands WHERE band=? AND sig=?",
-                    (f"{kind}{i}", sig)).fetchone()
-                if row:
-                    found.setdefault(row[0])
-        return list(found)
+                # (band, sig) leads the primary key: an index seek, not a scan
+                hits.update(row[0] for row in self._conn.execute(
+                    "SELECT record_id FROM bands WHERE band=? AND sig=?"
+                    " LIMIT ?", (f"{kind}{i}", sig, self._BUCKET_SCAN)))
+        return [rid for rid, _ in hits.most_common(self._MAX_CANDIDATES)]
 
     def add_bands(self, bands: list[str], record_id: str,
                   kind: str = "") -> None:
@@ -272,25 +278,41 @@ class DedupIndex:
                 [(f"{kind}{i}", sig, record_id) for i, sig in enumerate(bands)])
             self._written()
 
+    # token arrays of popular candidates are read many times (~500 B each)
+    _TOKEN_CACHE = 20_000
+
     def set_tokens(self, record_id: str, hashes: set[int]) -> None:
         """Store a record's 32-bit token hashes (for exact verification)."""
-        blob = array("I", sorted(hashes)).tobytes()
+        stored = array("I", sorted(hashes))
         with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO token_sets(record_id, hashes)"
-                " VALUES (?,?)", (record_id, blob))
+                " VALUES (?,?)", (record_id, stored.tobytes()))
+            self._remember(record_id, stored)
             self._written()
 
-    def get_tokens(self, record_id: str) -> set[int] | None:
+    def get_tokens(self, record_id: str) -> array | None:
+        """The stored token hashes (unique, sorted)."""
         with self._lock:
+            stored = self._token_cache.get(record_id)
+            if stored is not None:
+                self._token_cache.move_to_end(record_id)
+                return stored
             row = self._conn.execute(
                 "SELECT hashes FROM token_sets WHERE record_id=?",
                 (record_id,)).fetchone()
-        if not row:
-            return None
-        hashes = array("I")
-        hashes.frombytes(row[0])
-        return set(hashes)
+            if not row:
+                return None
+            stored = array("I")
+            stored.frombytes(row[0])
+            self._remember(record_id, stored)
+            return stored
+
+    def _remember(self, record_id: str, stored: array) -> None:
+        self._token_cache[record_id] = stored
+        self._token_cache.move_to_end(record_id)
+        if len(self._token_cache) > self._TOKEN_CACHE:
+            self._token_cache.popitem(last=False)
 
     def counts(self) -> dict[str, int]:
         with self._lock:

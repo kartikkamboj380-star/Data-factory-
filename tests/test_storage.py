@@ -48,7 +48,7 @@ def test_dedup_index_exact_and_near(tmp_path):
 
     hashes = {1, 2, 3, 2**32 - 1}
     idx.set_tokens("rec1", hashes)
-    assert idx.get_tokens("rec1") == hashes
+    assert set(idx.get_tokens("rec1")) == hashes
     assert idx.get_tokens("zz") is None
     idx.add_bands(["b1", "b2"], "rec1")
     assert idx.lookup_bands(["b1"]) == ["rec1"]

@@ -84,7 +84,7 @@ datafactory init --path config/default.yaml
 | `min_word_count` | `40` | |
 | `max_boilerplate_ratio` | `0.55` | |
 | `near_dup_threshold` | `0.85` | MinHash Jaccard bar |
-| `minhash_num_perm` / `minhash_bands` | `64` / `16` | must divide evenly |
+| `minhash_num_perm` / `minhash_bands` | `128` / `16` | must divide evenly |
 | `corroboration_min_sources` | `2` | independent hosts for VERIFIED |
 | `enable_contradiction_check` | `true` | flags, never drops |
 | `languages_allowed` | `[]` | empty = all (script gate off) |

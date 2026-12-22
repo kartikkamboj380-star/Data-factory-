@@ -15,14 +15,19 @@ from datafactory.storage import DedupIndex
 
 
 def _reference_signature(hasher: MinHasher, text: str) -> list[int]:
-    """min over ((a*h + b) mod 2^64) >> 32, per permutation."""
-    hs = tokens(text)
-    if not hs:
+    """One permutation: digest bytes 0-4 are the value, 4-8 pick the bin."""
+    words = tokens(text)
+    if not words:
         return [0] * hasher.num_perm
-    values = [int(hashlib.md5(t.encode()).hexdigest()[:16], 16) for t in hs]
-    mask = (1 << 64) - 1
-    return [min(((a * th + b) & mask) >> 32 for th in values)
-            for a, b in hasher._pairs]
+    bins: dict[int, int] = {}
+    for word in words:
+        digest = hashlib.md5(word.encode()).digest()
+        slot = int.from_bytes(digest[4:8], "big") % hasher.num_perm
+        value = int.from_bytes(digest[:4], "big")
+        bins[slot] = min(value, bins.get(slot, value))
+    return [bins[i] if i in bins else
+            bins[next(j for j in hasher._probes[i] if j in bins)]
+            for i in range(hasher.num_perm)]
 
 
 def test_signature_matches_reference_definition():
@@ -30,6 +35,7 @@ def test_signature_matches_reference_definition():
     texts = [
         "",
         "!!!",
+        "word",                                    # 63 densified bins
         "def add(a, b):\n    return a + b",
         "Python lists are mutable; tuples are immutable. " * 20,
         "  ".join(f"token{i}" for i in range(3000)),
@@ -186,3 +192,39 @@ def test_page_that_is_one_example_keeps_its_record(tmp_path):
     assert not again.kept
     reasons = [r for _, rs in again.rejected for r in rs]
     assert reasons and reasons[0].startswith("duplicate")
+
+
+def test_unrelated_records_in_every_bucket_do_not_hide_a_duplicate(tmp_path):
+    """A bucket that keeps only its first record loses every later duplicate
+    once unrelated records got there first (common with templated text)."""
+    hasher = MinHasher()
+    index = DedupIndex(tmp_path / "d.db")
+    text = " ".join(f"word{i}" for i in range(80))
+    index.add_bands(hasher.bands_of(hasher.signature(text)), "unrelated")
+    index.set_tokens("unrelated", {1, 2, 3})
+    assert hasher.find_near_dup(index, text, "original") is None
+    assert hasher.find_near_dup(index, text + " extra", "copy") == "original"
+
+
+def test_candidates_sharing_most_buckets_are_checked_first(tmp_path):
+    hasher = MinHasher()
+    index = DedupIndex(tmp_path / "d.db")
+    index._MAX_CANDIDATES = 1
+    text = " ".join(f"word{i}" for i in range(80))
+    bands = hasher.bands_of(hasher.signature(text))
+    for n in range(5):                # each shares only the first bucket
+        index.add_bands([bands[0]], f"crowd{n}")
+    index.add_bands(bands, "original")
+    assert index.lookup_bands(bands) == ["original"]
+
+
+def test_token_cache_is_bounded_and_cleared_on_rollback(tmp_path):
+    index = DedupIndex(tmp_path / "d.db", autocommit=False)
+    index._TOKEN_CACHE = 2
+    for n in range(3):
+        index.set_tokens(f"r{n}", {n, n + 10})
+    assert len(index._token_cache) == 2
+    assert [list(index.get_tokens(f"r{n}")) for n in range(3)] == [
+        [0, 10], [1, 11], [2, 12]]
+    index.rollback()
+    assert index.get_tokens("r0") is None
