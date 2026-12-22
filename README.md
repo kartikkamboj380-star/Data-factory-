@@ -20,6 +20,18 @@ correct, and nothing is padded to hit a quota.
 
 ---
 
+## What is new in v0.5 (merged PR #6 + #7, measured on one machine)
+
+| Area | Upgrade |
+|---|---|
+| **Curated reference collection (PR #7)** | `reference` / `reference_library` providers: license-checked manuals and tutorials (CPython, pytest, mypy, …) fetched from GitHub at pinned refs, round-robin across sources. RST conversion resolves hyperlink targets, inlines Sphinx `include`/`literalinclude`, keeps headerless table data rows, and strips directive markers inside table cells. Project-meta headings ("Citing and credits") and repo names no longer become record topics. |
+| **Stale-content gate (PR #6)** | Python-2-only constructs (`print` statement, `xrange`, `except E, v`, py2 modules) are *flagged*: capped at LIKELY, excluded from current-Python exports unless `include_legacy_python2` opts in — legacy material is never silently presented as current training data. |
+| **Gold evaluation calibration** | `datafactory benchmark --gold` runs a versioned, hand-labelled 36-case set across 14 gates and reports per-gate precision/recall/false-accepts/false-rejects. CI floors: 0 false accepts, P/R ≥ 0.9, verdict honesty (VERIFIED only with evidence). Measured: accuracy 1.000, 0 false accepts / 0 false rejects (see [docs/EVAL_CALIBRATION.md](docs/EVAL_CALIBRATION.md)). |
+| **Layered language gate** | Dependency-free word-profile detector first; seeded langdetect consulted only for language-code requests; script gate as honest fallback. NoDetector license (ND) licenses are no longer redistributable. An English request naming no language restricts to English; `languages: any` restores collect-everything. |
+| **Measured end-to-end speed** | Same 4000-doc corpus, 3-repeat median: main 42.19 s → **37.28 s (−11.6%)** while exporting **+54% more records** (effective records/s +75%) — with the extra quality gates running. Includes a fixed +50% integration pitfall (langdetect per record) and a Jaccard size-ratio early exit. [BENCHMARKS.md](BENCHMARKS.md) §0.2. |
+
+---
+
 ## What is new in v0.3 (any-subject planner, more real connectors, honest hardware)
 
 | Area | Upgrade |

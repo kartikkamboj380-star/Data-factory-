@@ -40,6 +40,44 @@ stored body** (40,256 B, byte-identical, no content transfer). Oversize
 responses keep validators; a 304 without a cached body re-fetches once
 without the conditional headers (correctness preserved).
 
+## 0.2 v0.5.0 merged tree vs PR #7 vs main — one machine, same session (2026-12-22)
+
+Same harness (`benchmarks/bench_e2e.py --docs 4000 --repeats 3`), same
+deterministic corpus, three clean trees run sequentially in one session:
+`main` = `32bf43a`, PR #7 = `origin/arena/1185c0c8-data-factory` (tip
+`b5cc8f6`), merged v0.5.0 = the release commit. Hardware: sandbox with
+2-core Xeon @ 2.60 GHz, 3.9 GB RAM, 20 GB free disk, Python 3.11.2, no GPU.
+
+| Metric (median of 3) | main `32bf43a` | PR #7 tip | **v0.5.0 merged** |
+|---|---:|---:|---:|
+| Wall | 42.19 s (41.26–42.90) | 36.36 s (34.45–36.94) | **37.28 s (36.39–38.88)** |
+| CPU time | 41.74 s | 35.87 s | 36.99 s |
+| Exported records | 4,707 | 7,268 | **7,268** |
+| Exported records/s | 111.6 | 199.9 | **194.9** |
+| Exported bytes | 17,057,850 | 33,061,224 | **33,445,081** |
+| Peak RSS (max) | 144.0 MB | 189.7 MB | **192.1 MB** |
+
+* v0.5.0 vs main: wall **−11.6%**, exported records **+54%**, effective
+  records/s **+75%** — while running PR #6's extra quality gates
+  (stale-Python-2 scan per child, context-free filter, license-policy
+  additions).
+* v0.5.0 vs PR #7 tip: +2.5% wall for those extra quality gates. An
+  intermediate integration state cost +50%: the layered language gate called
+  the pure-Python langdetect for *script-level* requests per record; that is
+  now consulted only for language-code requests (see the v0.5.0 changelog),
+  and the Jaccard size-ratio early exit paid the rest back.
+
+Synthetic micro-benchmark (`python -m datafactory.cli benchmark --profile
+standard`, 400 docs, 2 repeats): v0.4.0 clean stage 0.851 s -> v0.5.0
+0.444 s wall / 0.444 s clean on the same input (1.9x).
+
+Gold evaluation calibration (`datafactory benchmark --gold`, v1.0.0 set,
+36 cases / 14 gates, fully offline): accuracy **1.000**, false accepts
+**0**, false rejects **0**. CI floors are lower (0 false accepts, P/R
+>= 0.9) — the floors are regression alarms, not claims of perfection; the
+sample is small and hand-labelled (see the limitations note in
+docs/EVAL_CALIBRATION.md).
+
 ## 0.1 Branch vs main (32bf43a) — same session, same input (2026-12-22)
 
 `benchmarks/bench_e2e.py --docs 4000 --repeats 3` (deterministic offline

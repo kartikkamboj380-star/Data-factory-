@@ -24,9 +24,7 @@ one machine (2 vCPU, 3.9 GB RAM, Python 3.11.2):
   fallback (fixed a perf pitfall: langdetect ran per record for script-level
   requests and cost +18 s per e2e run).
 
-### v0.5.0 content (merged PRs, both previously OPEN against `main`)
-
-## Unreleased (branch `arena/1185c0c8-data-factory`)
+### From PR #7 (`arena/1185c0c8-data-factory`, merged): reference collection, honest topics, RST fidelity
 
 **Curated reference collection, honest topics, RST fidelity, faster export.**
 
