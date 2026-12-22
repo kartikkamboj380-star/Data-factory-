@@ -396,6 +396,16 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 
 def cmd_benchmark(args: argparse.Namespace) -> int:
     """Run the synthetic local benchmark (no network needed)."""
+    if getattr(args, "gold", False):
+        from .quality.golden import run_gold_report
+        result = run_gold_report()
+        if args.out:
+            Path(args.out).write_text(
+                json.dumps(result, indent=2, ensure_ascii=False))
+            print(f"gold evaluation report written to {args.out}")
+        else:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
     from .benchmark import run_benchmark
     result = run_benchmark(profile=args.profile, out=Path(args.out)
                            if args.out else None)
@@ -575,6 +585,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("benchmark",
                         help="run the local synthetic benchmark")
+    sp.add_argument("--gold", action="store_true",
+                    help="run the gold evaluation-set calibration report "
+                         "instead of the performance benchmark")
     sp.add_argument("--profile", default="standard",
                     choices=["standard", "fast", "strict"])
     sp.add_argument("--out", default=None, help="write JSON result to file")
