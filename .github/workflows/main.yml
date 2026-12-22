@@ -35,6 +35,18 @@ jobs:
       - name: Local benchmark smoke (reproducible, no network)
         run: python -m datafactory.cli benchmark --profile standard
 
+      - name: Gold evaluation-set calibration smoke (no network)
+        run: |
+          python -m datafactory.cli benchmark --gold --out gold_report.json
+          python - <<'PY'
+          import json
+          r = json.load(open("gold_report.json"))
+          assert r["false_accepts"] == 0, r["gates"]
+          assert r["accuracy"] >= 0.95, r["accuracy"]
+          print("gold calibration:", r["accuracy"], "accuracy,",
+                r["false_accepts"], "false accepts")
+          PY
+
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 15
