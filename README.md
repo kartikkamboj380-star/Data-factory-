@@ -32,7 +32,7 @@ correct, and nothing is padded to hit a quota.
 | **Quality semantics** | New `NOT_CHECKED` state, nested `source{provider,url,repository_or_dataset,license,retrieved_at}` and `quality{status,checks_passed,checks_failed,evidence,reason_codes}` in every exported record, plus `prompt`/`content` convenience fields. **Prompt-injection detection** (weighted multi-signal) quarantines instruction-embedding attempts while keeping genuine security *discussion*. |
 | **Hardware modes** | `datafactory doctor` / `--hardware auto|cpu|gpu` with measured CPU/RAM/disk/GPU detection (GPU only via a visible `nvidia-smi`), derived worker/batch/RAM/disk budgets with caps, graceful honest fallback when no GPU exists, and the hardware profile recorded in every manifest. |
 | **Run identity & reproducibility** | Every manifest carries `run_id`, engine version and git commit; a complete **effective-config sidecar** (`effective_config.json`) is saved with each run. Coverage (per-subtopic) and shortfall reports state *why* a target was missed with concrete next steps. |
-| **Optional curation extras** | Evaluated with measurements, integrated as opt-ins: **trafilatura** (preferred web extractor — 1.3 ms/doc vs 2.7 ms for the built-in, equal fixture quality), **DataTrove** adapter (optional — measured 0.122 s/10k docs vs 0.031 s for a plain loop, so *not* the default), **DuckDB** SQL analytics over exports, **datasketch** MinHash, pyarrow Parquet. Base install stays CPU-light. Extras: `web`, `hf`, `datatrove`, `duckdb`, `parquet`, `gpu`, `review`. |
+| **Optional curation extras** | Evaluated with measurements, integrated as opt-ins: **trafilatura** (preferred web extractor — 1.3 ms/doc vs 2.7 ms for the built-in, equal fixture quality), **DataTrove** adapter (optional — measured 0.122 s/10k docs vs 0.031 s for a plain loop, so *not* the default), **DuckDB** SQL analytics over exports, **datasketch** MinHash, pyarrow Parquet. Base install stays CPU-light. Extras: `web`, `datatrove`, `duckdb`, `parquet`, `treesitter`. |
 
 ---
 
@@ -58,7 +58,10 @@ correct, and nothing is padded to hit a quota.
 
 ## Installation
 
-Requires **Python ≥ 3.10** (tested on 3.11). CPU-only; no GPU needed.
+Requires **Python ≥ 3.10** (tested on 3.11). Everything runs on the CPU.
+**No stage uses a GPU**: `doctor` and the manifest only report one if present.
+Natural-language detection is built in (script ranges plus function-word
+profiles; see `datafactory/quality/language.py`) and needs no extra.
 
 ```bash
 git clone <repo-url> Data-factory-
@@ -75,18 +78,16 @@ Optional extras (kept separate so the base install stays CPU-light):
 ```bash
 pip install -e ".[web]"        # trafilatura extractor
 pip install -e ".[parquet]"    # pyarrow
-pip install -e ".[hf]"         # datasets library (provider works without it)
+pip install -e ".[treesitter]" # syntax checks for non-Python code
 pip install -e ".[datatrove]"  # optional DataTrove adapter (see note above)
 pip install -e ".[duckdb]"     # SQL analytics over exports
-pip install -e ".[gpu]"        # torch (only useful when a GPU is present)
-pip install -e ".[review]"     # detect-secrets for content review
 ```
 
 For development:
 
 ```bash
-pip install pytest pytest-asyncio
-pytest tests/ -q                     # 157 tests, no external network needed
+pip install -e ".[dev]"
+pytest tests/ -q                     # no external network needed
 ```
 
 ---
@@ -395,8 +396,8 @@ correctness gate for records.
 
 ## Kaggle / Colab usage
 
-Works CPU-only out of the box; on GPU machines the same commands auto-detect
-the hardware (`datafactory doctor` reports what it found, honestly).
+Works CPU-only out of the box; `datafactory doctor` reports the hardware it
+finds.  No stage uses a GPU yet, so a GPU machine runs no faster.
 
 ```bash
 # 1. install (Colab: prepend !, e.g. !git clone ...; Kaggle: same in a cell)
