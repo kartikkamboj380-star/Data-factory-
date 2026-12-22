@@ -152,6 +152,10 @@ provider_options:
   huggingface:
     query: "python tutorials"
     max_results: 100
+  reference:                  # curated, license-checked tutorials (built-in list)
+    sources: [...]            # optional extra source dicts (see below)
+  reference_library:          # extended curated manuals, collected in batches
+    sources: [...]
 ```
 
 ## Environment examples
@@ -207,3 +211,5 @@ works ad hoc: `datafactory cleanup --workdir workdir [--all]`.
 | `local` | `paths` | `[]` | files/directories to read (offline) |
 | `local` | `include` / `exclude` | `[]` | glob filters on file names |
 | `local` | `license` | `""` | license to attribute to local files |
+| `reference` / `reference_library` | `sources` | built-in curated list | extra source dicts: `repo`, `ref`, `paths` (files or directories), `license`, optional `exclude`, `substitutions`, `batch` (files per round-robin batch; `0` = all) and `extended: true` (collect via `reference_library` instead of `reference`) |
+| `reference` / `reference_library` | `concurrency` | `4` | parallel file fetches per source |

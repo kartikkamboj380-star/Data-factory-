@@ -40,6 +40,48 @@ stored body** (40,256 B, byte-identical, no content transfer). Oversize
 responses keep validators; a 304 without a cached body re-fetches once
 without the conditional headers (correctness preserved).
 
+## 0.1 Branch vs main (32bf43a) — same session, same input (2026-12-22)
+
+`benchmarks/bench_e2e.py --docs 4000 --repeats 3` (deterministic offline
+corpus, seed 20261222, 8.81 MB / 4,000 docs; local provider only, so the
+network never enters the numbers). Main = commit `32bf43a`, branch =
+`11aeb68`, both clean trees, sequential in one session on the sandbox
+(2-core Xeon, Python 3.11, no GPU). Machine-readable results:
+`benchmarks/results/main-4000.json`, `benchmarks/results/branch-4000.json`.
+
+| Metric (median of 3) | main `32bf43a` | branch `11aeb68` | Delta |
+|---|---:|---:|---|
+| Wall | 46.20 s (44.74–46.59) | 35.54 s (34.90–36.16) | **−23.1%** |
+| CPU time | 45.55 s | 35.20 s | **−22.7%** |
+| Input docs/s | 86.6 | 112.5 | +29.9% |
+| Exported records | 4,707 | 7,268 | +54.4% |
+| Exported records/s | 101.9 | 204.5 | +100.7% |
+| Exported bytes | 17,057,850 | 33,061,224 | +93.8% |
+| Peak RSS (max) | 139.6 MB | 190.1 MB | +50.5 MB |
+
+The outputs are **not identical**, so this is not a pure speed-on-same-output
+claim; per-stage counts explain the difference:
+
+| Stage (in → accepted) | main | branch |
+|---|---|---|
+| collect | 4000 → 4000 | 4000 → 3938 |
+| clean (incl. structuring) | 4000 → 2694 parents → 6,518 children | 3938 → 2656 parents → 7,268 children |
+| verify | 6,518 → 6,518 | 7,268 → 7,268 |
+| export | 6,518 → **4,707** | 7,268 → **7,268** |
+
+* Branch extraction drops 62 sub-80-char documents (badge-only files) at the
+  extract floor instead of carrying them through clean.
+* Branch structuring retains more of each document's sections as typed
+  children (7,268 vs 6,518 from a similar parent count).
+* Main's export admission discarded 1,811 verified records; the branch
+  export admits every verified record under the byte budget. The branch is
+  faster **and** exports more complete data; the cost is +50 MB peak RSS
+  (more records resident). Exported-record throughput roughly doubles.
+
+Live end-to-end sanity (same instruction as the audit below, 10 MB target):
+1,168 records / 9,999,963 bytes exported, target reached, ledger recount
+matches, peak process RSS 128 MB, no GPU (honest `nvidia-smi not found`).
+
 ## 0. v0.3 benchmarks (current code, 2026-12-21)
 
 **Hardware:** 2 vCPU, 3.9 GB RAM, ~19 GB free disk, Python 3.11.2, Linux 6.1

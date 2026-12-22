@@ -21,6 +21,7 @@ compatible with this repo's MIT license.
 | Area | Candidate | License | Decision |
 |---|---|---|---|
 | HTML extraction | [trafilatura](https://github.com/adbar/trafilatura) 2.4.0 | Apache-2.0 | **adopted as optional preferred extractor** (`web` extra): measured 1.3 ms/doc vs 2.7 ms built-in, equal fixture quality; graceful fallback keeps CPU-only installs dependency-free. |
+| HTML extraction | [selectolax](https://github.com/ruslanLetkeman/selectolax) | MIT | **considered, not adopted**: it is a fast *parser* (lexbor), but the bottleneck this codebase measures is readability extraction, which trafilatura already covers and the built-in bs4 path covers dependency-free. A third HTML stack would add maintenance surface without a measured quality gap. |
 | Near-duplicate detection | [datasketch](https://github.com/ekzhu/datasketch) 2.1.0 | MIT | **optional**; the built-in deterministic MinHash+LSH (fused-permutation optimization, identical signatures) is faster at our scale and dependency-free. datasketch remains available for users who want its MinHash LSH at larger scale. |
 | SQL analytics | [duckdb](https://duckdb.org/) 2.0.1 | MIT | **optional** (`duckdb` extra) for post-hoc quality reports over exports. |
 | Columnar formats | [pyarrow](https://arrow.apache.org/) 27.0.0 | Apache-2.0 | **optional** (`parquet` extra): sharded Parquet export + row-group streaming local input. Benchmarked against JSONL in BENCHMARKS.md. |
