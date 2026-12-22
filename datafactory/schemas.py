@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .licensing import allows_derivatives
 from .records import SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, Record
 from .util import now_iso
 
@@ -229,7 +230,8 @@ def to_instruction_io(rec: Record) -> dict[str, Any] | None:
         "meta": {"id": rec.id, "record_type": rec.record_type,
                  "topic": rec.topic, "difficulty": rec.difficulty, **extra,
                  "language": rec.language, "license": rec.license,
-                 "redistributable": bool((rec.license or "").strip()),
+                 "redistributable": bool((rec.license or "").strip())
+                 and allows_derivatives(rec.license),
                  "source_url": rec.source_url},
     }
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..licensing import allows_derivatives
 from ..records import Record
 from .content_analysis import chunk_completeness
 
@@ -26,8 +27,9 @@ _CODE_TYPES = ("code", "coding_qa", "code_completion")
 
 
 def is_redistributable(rec: Record) -> bool:
-    """True only for a recognised (SPDX) license; unknown is never assumed."""
-    return bool((rec.license or "").strip())
+    """True only for a recognised (SPDX) license that allows adapted copies;
+    unknown is never assumed."""
+    return bool((rec.license or "").strip()) and allows_derivatives(rec.license)
 
 
 def _evidence(rec: Record, validator: str) -> str:

@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..licensing import allows_derivatives
 from ..records import Record
 from ..schemas import validate_record
 
@@ -84,6 +85,9 @@ def admission_check(rec: Record, policy: QualityPolicy) -> tuple[bool, list[str]
         bad = [i for i in issues if not i.startswith("schema:bad_verdict")]
         if bad:
             reasons.extend(bad)
-    if policy.require_known_license and not (rec.license or "").strip():
-        reasons.append("license_unknown")
+    if policy.require_known_license:
+        if not (rec.license or "").strip():
+            reasons.append("license_unknown")
+        elif not allows_derivatives(rec.license):
+            reasons.append("license_no_derivatives")
     return (not reasons, reasons)

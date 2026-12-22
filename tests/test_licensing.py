@@ -59,3 +59,21 @@ def test_license_text_is_detected():
 ])
 def test_families(spdx, family):
     assert license_family(spdx) == family
+
+
+def test_no_derivatives_content_is_not_redistributable(tmp_path):
+    from datafactory.licensing import allows_derivatives
+    from datafactory.quality.policy import admission_check, policy_from_config
+    from datafactory.quality.trust import is_redistributable
+    from datafactory.records import Record
+
+    assert license_family("CC-BY-ND-4.0") == "no-derivatives"
+    assert allows_derivatives("CC-BY-ND-4.0 OR MIT")
+    assert not allows_derivatives("MIT AND CC-BY-ND-4.0")
+    rec = Record(record_type="document", text="x" * 40, license="CC-BY-ND-4.0",
+                 source_url="https://example.org/a", source_provider="web")
+    rec.finalize()
+    assert not is_redistributable(rec)
+    _ok, reasons = admission_check(
+        rec, policy_from_config("balanced", require_known_license=True))
+    assert "license_no_derivatives" in reasons

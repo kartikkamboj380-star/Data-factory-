@@ -187,13 +187,23 @@ def normalize_license(raw: str) -> str:
 
 
 _FAMILY_ORDER = ("public-domain", "permissive", "copyleft",
-                 "non-commercial", "unknown")      # least restrictive first
+                 "non-commercial", "no-derivatives",
+                 "unknown")                        # least restrictive first
+
+
+def allows_derivatives(spdx: str) -> bool:
+    """Whether adapted copies may be redistributed.  Cleaning and chunking
+    adapt a text, so NoDerivatives licenses do not allow it."""
+    s = (spdx or "").strip()
+    if " OR " in s:
+        return any(allows_derivatives(part) for part in s.split(" OR "))
+    return not any("-ND" in part for part in s.split(" AND "))
 
 
 def license_family(spdx: str) -> str:
     """Coarse family: public-domain | permissive | copyleft | non-commercial |
-    unknown.  ``A OR B`` offers a choice (least restrictive applies), ``A AND
-    B`` binds both (most restrictive applies)."""
+    no-derivatives | unknown.  ``A OR B`` offers a choice (least restrictive
+    applies), ``A AND B`` binds both (most restrictive applies)."""
     s = (spdx or "").strip()
     for joiner, pick in ((" OR ", min), (" AND ", max)):
         if joiner in s:
@@ -201,6 +211,8 @@ def license_family(spdx: str) -> str:
                         key=_FAMILY_ORDER.index)
     if not s or s == "unknown":
         return "unknown"
+    if not allows_derivatives(s):
+        return "no-derivatives"
     if any(s.startswith(nc) for nc in _NON_COMMERCIAL):
         return "non-commercial"
     if s.startswith("CC0") or s == "Unlicense":
