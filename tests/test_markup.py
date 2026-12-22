@@ -335,3 +335,16 @@ def test_hyperlink_targets_resolve_bare_and_backticked_references():
     assert "[documentation](https://example.org/docs)" in out
     assert "[numpy](https://numpy.org)" in out
     assert "mangle_from_ method stays" in out
+
+
+def test_directive_signatures_inside_table_cells_lose_the_marker():
+    page = chr(10).join([
+        "+----------------+--------+",
+        "| Name           | Meaning|",
+        "+================+========+",
+        "| .. data:: NUL  | nothing|",
+        "+----------------+--------+",
+        ""])
+    out = rst_to_markdown(page)
+    assert "| NUL | nothing |" in out
+    assert ".. data::" not in out

@@ -310,9 +310,16 @@ def rst_labels(text: str) -> dict[str, str]:
     return labels
 
 
+_DIRECTIVE_SIG_RE = re.compile(r"^\s*\.\.\s+[\w:+-]+::[ \t]*")
+
+
 def _table_cell(cell: str) -> str:
-    """Escape ``|`` for a markdown table (``_substitute`` removes one
-    backslash outside code spans)."""
+    """Drop a directive marker written inside a table cell, then escape
+    ``|`` for a markdown table (``_substitute`` removes one backslash
+    outside code spans)."""
+    cell = "".join(part if part.startswith("`")
+                   else _DIRECTIVE_SIG_RE.sub("", part)
+                   for part in _RST_CODE_SPAN_RE.split(cell))
     if "|" not in cell or _RST_SUBSTITUTION_USE_RE.search(cell):
         return cell
     return "".join(part.replace("|", "\\|" if part.startswith("`")
