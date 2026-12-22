@@ -442,3 +442,16 @@ def page(title):
     rec.source_id = "Knio/dominate"
     records = structure_records(rec, teaching=True, example_language="python")
     assert records and all("dominate" not in r.topic.lower() for r in records)
+
+
+def test_a_rule_and_its_subsections_stay_together():
+    text = "# Guide\n\n## Rules\n\n" + "".join(
+        f"### {name}\n\n#### Definition\n\n{name} is described here. " +
+        "It matters for readability and review. " * 8 +
+        f"\n\n#### Decision\n\n{name}: follow the rule. " +
+        "Prefer the plain form in new code. " * 8 + "\n\n"
+        for name in ("Exceptions", "Globals"))
+    records = structure_records(_doc(text, "reference"), teaching=True,
+                                chunk_max=600)
+    assert [("Definition" in r.text) and ("Decision" in r.text)
+            for r in records] == [True, True]

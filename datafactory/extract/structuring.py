@@ -27,6 +27,7 @@ from ast import (AnnAssign, Assign, AsyncFunctionDef, AugAssign, BinOp, Call,
                  Load, Name, Return, Try, While, With, parse as parse_python,
                  walk)
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -400,30 +401,64 @@ _ORPHAN_TAIL_RE = re.compile(
     r"(?:\n[ \t]*\n {0,3}(?:#{1,6} [^\n]*|\*\*[^*\n]+\*\*))+\s*\Z")
 
 
+def _rule_path(section: Section) -> tuple[str, ...]:
+    """The level-3 heading path a level-3+ section belongs to ("Rule" with
+    its "Pros", "Cons" and "Decision"), else empty."""
+    if section.level < 3:
+        return ()
+    return section.path[:max(1, len(section.path) - (section.level - 3))]
+
+
+def _pieces(sections: list[Section], chunk_max: int
+            ) -> Iterator[tuple[tuple[str, ...], str]]:
+    """(heading path, body) pieces.  A section, with its subsections from
+    level 3, up to half as large again as ``chunk_max`` stays whole: splitting
+    it parts explanations from what they explain."""
+    units: list[list[Section]] = []
+    for section in sections:
+        rule = _rule_path(section)
+        if units and rule and _rule_path(units[-1][0]) == rule:
+            units[-1].append(section)
+        else:
+            units.append([section])
+    for unit in units:
+        whole = "\n\n".join(s.text() for s in unit if s.blocks)
+        path = unit[0].path
+        rule = _rule_path(unit[0])
+        if len(unit) > 1 and path != rule:    # the rule heading has no text
+            path, whole = rule, f"### {rule[-1]}\n\n{whole}"
+        if len(whole) <= chunk_max * 3 // 2:
+            yield path, whole
+            continue
+        for section in unit:
+            if not section.blocks:
+                continue
+            for blocks in split_blocks(section.blocks, chunk_max):
+                yield section.path, Section(section.level, section.path,
+                                            blocks).text()
+
+
 def _doc_chunks(sections: list[Section], chunk_max: int,
                 chunk_min: int) -> tuple[list[tuple[tuple[str, ...], str]],
                                          Counter]:
     """(heading path, body) chunks of consecutive prose sections."""
     merged: list[tuple[tuple[str, ...], str]] = []
-    for section in sections:
-        for blocks in split_blocks(section.blocks, chunk_max):
-            body = Section(section.level, section.path, blocks).text()
-            if merged:
-                path, previous = merged[-1]
-                related = (section.path[:-1] == path[:-1]
-                           or section.path[:len(path)] == path)
-                # a small tail may overshoot the target size a little
-                limit = chunk_max + (chunk_max // 10
-                                     if len(body) < chunk_max // 10 else 0)
-                if (related and min(len(previous), len(body)) < chunk_max // 6
-                        and len(previous) + len(body) + 2 <= limit):
-                    # label a parent's short intro by the section it opens
-                    if (section.path[:len(path)] == path
-                            and len(previous) < len(body)):
-                        path = section.path
-                    merged[-1] = (path, f"{previous}\n\n{body}")
-                    continue
-            merged.append((section.path, body))
+    for path, body in _pieces(sections, chunk_max):
+        if merged:
+            before, previous = merged[-1]
+            related = (path[:-1] == before[:-1]
+                       or path[:len(before)] == before)
+            # a small tail may overshoot the target size a little
+            limit = chunk_max + (chunk_max // 10
+                                 if len(body) < chunk_max // 10 else 0)
+            if (related and min(len(previous), len(body)) < chunk_max // 6
+                    and len(previous) + len(body) + 2 <= limit):
+                # label a parent's short intro by the section it opens
+                if path[:len(before)] == before and len(previous) < len(body):
+                    before = path
+                merged[-1] = (before, f"{previous}\n\n{body}")
+                continue
+        merged.append((path, body))
     chunks, dropped = [], Counter()
     for path, body in merged:
         if body.count("```") % 2 == 0:
