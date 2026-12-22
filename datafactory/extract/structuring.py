@@ -61,7 +61,8 @@ _SETUP_HEADING_RE = re.compile(
     r"set ?up|setting up)\b|^\W*environments?\W*$", re.I)
 _PROJECT_HEADING_RE = re.compile(
     r"\W*(development|developer guide|endorsement\b.*|road ?map|funding|"
-    r"project status|maintainers?)\W*$", re.I)
+    r"project status|maintainers?|how to use th(is|e) (repo(sitory)?|project)"
+    r")\W*$", re.I)
 _SELF_DESCRIPTION_RE = re.compile(
     r"\bthis (project|repo(sitory)?|package|library|module|tool|software|"
     r"collection|book|code)\b|\bsource code (for|of)\b|\bwelcome to\b|"
@@ -112,14 +113,16 @@ def derive_topic_label(rec: Record, max_len: int = 80) -> str:
     candidates: list[str] = []
     # headings inside the text are the most specific signal (not the "#"
     # comments of code blocks)
-    headings = [s.heading for s in split_sections(rec.text or "") if s.heading]
+    headings = [s.heading for s in split_sections(rec.text or "")
+                if s.heading and not _is_project_name(s.heading, rec)]
     specific = [h for h in headings if h.lower() not in GENERIC_HEADINGS]
     candidates.extend(h for h in specific if 4 <= len(h) <= max_len)
     generic = [h for h in headings if h.lower() in GENERIC_HEADINGS]
     if specific:
         for g in generic[:1]:
             rec.extraction.setdefault("original_heading", g)
-    if rec.title and rec.title.strip():
+    if (rec.title and rec.title.strip()
+            and not _is_project_name(rec.title, rec)):
         candidates.append(rec.title.strip())
     if rec.subtopic:
         candidates.append(rec.subtopic)
@@ -142,10 +145,20 @@ def derive_topic_label(rec: Record, max_len: int = 80) -> str:
         sent = sent.strip().lstrip("#*- ")
         words = sent.split()
         if len(words) >= 5 and sent.lower() not in GENERIC_HEADINGS:
-            label = " ".join(words[:10])
+            label = " ".join(words[:10]).rstrip(":,;")
             return label[:max_len - 3].rstrip() + ("..." if len(words) > 10
                                                    else "")
     return "general"
+
+
+def _is_project_name(heading: str, rec: Record) -> bool:
+    """A repository name is not a topic.  Curated manuals use plain words
+    for both ("typing"), so there only compound names count."""
+    name = (rec.source_id or "").rstrip("/").rsplit("/", 1)[-1]
+    if rec.source_provider in CURATED_PROVIDERS and not re.search(r"[-_]", name):
+        return False
+    slug = re.sub(r"[\W_]+", "", name).lower()
+    return bool(slug) and re.sub(r"[\W_]+", "", heading).lower() == slug
 
 
 def estimate_difficulty(text: str, code: str = "",
@@ -333,16 +346,22 @@ def _document_title(rec: Record, sections: list[Section]) -> str:
 
 
 def _labels(path: tuple[str, ...], base_topic: str,
-            document: str = "") -> tuple[str, str]:
-    """(topic, subtopic) from the heading path, skipping generic headings.
-    With a ``document`` title that is the topic and the section the
-    subtopic."""
+            document: str, rec: Record) -> tuple[str, str]:
+    """(topic, subtopic) from the heading path, skipping generic headings
+    and project names.  With a ``document`` title that is the topic and the
+    section the subtopic."""
+    def is_label(heading: str) -> bool:
+        return (heading.lower() not in _generic_headings()
+                and not _is_project_name(heading, rec))
+
     section = path[-1] if path else ""
     if not section:
         return document or base_topic, ""
-    if section.lower() not in _generic_headings():
+    if is_label(section):
         return document or section, section
-    named = [h for h in path if h.lower() not in _generic_headings()]
+    if _is_project_name(section, rec):
+        section = base_topic
+    named = [h for h in path if is_label(h)]
     if not named:
         return document or base_topic, section
     return (document or " > ".join(named[-2:]),
@@ -364,7 +383,7 @@ def _code_child(rec: Record, section: Section, example: tuple[str, Block, str],
         rtype = "coding_qa"
         if explanation:
             fields["explanation"] = explanation
-    topic, subtopic = _labels(section.path, base_topic, document)
+    topic, subtopic = _labels(section.path, base_topic, document, rec)
     child = _child(rec, rtype, fields, part, topic=topic, subtopic=subtopic,
                    section_path=" > ".join(section.path[-4:]),
                    title=subtopic if document else "")
@@ -456,7 +475,7 @@ def _is_cross_reference(answer: str) -> bool:
 def _is_citation(block: Block) -> bool:
     """A request to cite the project, or its BibTeX entry."""
     if block.kind == "code":
-        return bool(_BIBTEX_RE.match(block.code))
+        return block.lang == "bibtex" or bool(_BIBTEX_RE.match(block.code))
     return (len(block.text) < 400 and bool(_CITE_RE.search(block.text))
             and bool(_CITED_WORK_RE.search(block.text)))
 
@@ -541,7 +560,7 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
         pending.clear()
         for path, body in chunks:
             body, actions = trim_incomplete(body)
-            topic, subtopic = _labels(path, base_topic, document)
+            topic, subtopic = _labels(path, base_topic, document, rec)
             child = _child(rec, "docs_chunk",
                            {"section": path[-1] if path else "", "body": body},
                            len(children) + 1, topic=topic, subtopic=subtopic,
@@ -586,8 +605,8 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
                     rec, "qa", {"question": section.heading[:500],
                                 "answer": answer[:20000]},
                     len(children) + 1, topic=document or question,
-                    subtopic=(question if document
-                              else _labels(section.path[:-1], base_topic)[0]),
+                    subtopic=(question if document else _labels(
+                        section.path[:-1], base_topic, "", rec)[0]),
                     section_path=" > ".join(section.path[-4:]),
                     title=question))
                 continue

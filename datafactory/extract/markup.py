@@ -156,7 +156,8 @@ _RST_SUBSTITUTION_USE_RE = re.compile(r"\|[^|\s][^|\n]*\|")
 _RST_GRID_BORDER_RE = re.compile(r"^\+(?:[-=]+\+)+$")
 _RST_PARAM_FIELD_RE = re.compile(
     r"^(\s*):(param|type|returns?|rtype|raises?|keyword|kwarg|var|ivar|cvar)"
-    r"(?:\s+([^:]+))?:\s*(.*)$")
+    # not the :keyword:`x` role
+    r"(?:\s+([^:]+))?:(?=\s|$)\s*(.*)$")
 _RST_CODE_SPAN_RE = re.compile(r"(``.+?``|`[^`\n]*`)")
 _RST_BULLET_RE = re.compile(r"^\s*(?:[*+-]|\d+\.|#\.)\s+")
 _RST_FIELD_RE = re.compile(r"^:[\w -]+:(\s|$)")
@@ -169,6 +170,7 @@ _CODE_SPAN_RE = re.compile(r"(`[^`\n]*`)")
 # a punctuation run on its own between blank lines is a transition, not text
 _RST_TRANSITION_RE = re.compile(r"^([=\-~^*+#.:_])\1{3,}[ \t]*$")
 _RST_AUTONUMBER_RE = re.compile(r"^(\s*)#\.(?=\s)")
+_BIBTEX_RE = re.compile(r"\s*@\w+\s*\{[^,{}\n]*,\s*\w+\s*=")
 _DOUBLED_THE_RE = re.compile(r"\bthe the\b")
 _PYTHONIC_RE = re.compile(
     r"^\s*(>>>|def \w|class \w|(from \w[\w.]* )?import \w|for \w+ in |"
@@ -217,7 +219,10 @@ def _take_block(lines: list[str], start: int,
 
 
 def _fence(block: list[str], lang: str) -> list[str]:
-    if not lang and _PYTHONIC_RE.search("\n".join(block)):
+    body = "\n".join(block)
+    if not lang and _BIBTEX_RE.match(body):
+        lang = "bibtex"
+    elif not lang and _PYTHONIC_RE.search(body):
         lang = "python"
     return ["", f"```{lang}", *block, "```", ""]
 

@@ -422,3 +422,23 @@ so please refer to their development guide before sending changes.
                                 example_language="python")
     assert [r.record_type for r in records] == ["coding_qa"]
     assert not any("@article" in r.text or "cite" in r.text for r in records)
+
+
+def test_repository_names_are_not_topics():
+    text = """# Dominate
+
+## Examples
+
+Build an HTML page with context managers:
+
+```python
+def page(title):
+    with document(title=title) as doc:
+        h1(title)
+    return doc.render()
+```
+"""
+    rec = _doc(text)
+    rec.source_id = "Knio/dominate"
+    records = structure_records(rec, teaching=True, example_language="python")
+    assert records and all("dominate" not in r.topic.lower() for r in records)

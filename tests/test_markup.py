@@ -287,3 +287,11 @@ def test_back_to_top_links_are_removed():
     out = clean_markdown("Text.\n\n**[⬆ back to top](#table-of-contents)**\n"
                          "\nPlace the list back to top up the stack.\n")
     assert "⬆" not in out and "Place the list back to top up" in out
+
+
+def test_roles_at_line_start_and_bibtex_blocks():
+    out = rst_to_markdown(
+        "Names declared with\n:keyword:`global` are module names.\n\n"
+        "Cite it as::\n\n   @article{key,\n     author = {A. Author},\n   }\n")
+    assert "`global` are module names" in out and "- :" not in out
+    assert "```bibtex" in out and "```python" not in out
