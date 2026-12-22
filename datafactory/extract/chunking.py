@@ -47,6 +47,9 @@ _BOILERPLATE_HEADINGS = frozenset({
     "follow us", "show your support", "sponsor this project",
     "star this repo", "star this repository", "support my work",
     "support this project", "support this repo", "support us",
+    # credits and purchase links
+    "buy the book", "developed by", "get the book", "maintained by",
+    "maintainers", "order the book",
 })
 
 
