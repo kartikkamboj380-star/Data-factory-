@@ -89,6 +89,13 @@ class StageWriter:
             if self._fh:
                 self._fh.flush()
 
+    def sync(self) -> None:
+        """Flush and fsync: what was written survives a crash."""
+        with self._lock:
+            if self._fh:
+                self._fh.flush()
+                os.fsync(self._fh.fileno())
+
     def close(self) -> None:
         with self._lock:
             if self._fh:

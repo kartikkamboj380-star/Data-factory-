@@ -82,6 +82,10 @@ class Orchestrator:
         self._pipeline: CleanPipeline | None = None
         self._verifier: Verifier | None = None
         self._clean_batch: list[Record] = []
+        # collected items whose records are still in _clean_batch:
+        # (url, frontier_url), marked done only once the batch is durable
+        self._pending_items: list[tuple[str, str]] = []
+        self._pending_urls: set[str] = set()
         self._budget_hit = False
         self._provider_results: dict[str, str] = {}
         self.metrics = Metrics()
@@ -106,7 +110,10 @@ class Orchestrator:
 
     def _flush_counters(self, force: bool = False) -> None:
         now = time.monotonic()
-        if not force and now - self._counter_flushed < 2.0:
+        # while a batch is uncommitted its counters stay in memory, so a
+        # crash does not leave counts for work that resume will redo
+        if not force and (self._pending_items
+                          or now - self._counter_flushed < 2.0):
             return
         if self.counters_local:
             self.state.add_counters(self.counters_local)
@@ -340,7 +347,8 @@ class Orchestrator:
             self.workdir / "stages" / "rejected", shard)
         if self._pipeline is None:
             self._pipeline = CleanPipeline(
-                cfg.quality, DedupIndex(self.workdir / "dedup.sqlite"),
+                cfg.quality,
+                DedupIndex(self.workdir / "dedup.sqlite", autocommit=False),
                 topic_keywords=topic_keywords(self.plan.topic,
                                               self.plan.dataset_type),
                 min_relevance=cfg.quality.min_relevance,
@@ -489,7 +497,8 @@ class Orchestrator:
     async def _consume_item(self, item: RawItem) -> None:
         if not item.body:
             return
-        if self.state.url_processed(item.url):
+        if (item.url in self._pending_urls
+                or self.state.url_processed(item.url)):
             self._bump("skipped_resume")
             # an arrival that is skipped still entered the ledger (byte
             # counters are NOT double-counted)
@@ -503,6 +512,7 @@ class Orchestrator:
         self._bump("pages" if "html" in (item.content_type or "")
                    else "payloads")
 
+        done = (item.url, str(item.meta.get("frontier_url") or ""))
         raw_rec = Record(
             text=item.body.decode("utf-8", "replace"),
             source_url=item.url,
@@ -527,7 +537,7 @@ class Orchestrator:
         if not records:
             self._bump("extract_empty")
             self.metrics.stage_reject("collect")
-            self._mark_item_done(item)
+            self._commit_items([done])          # nothing left to lose
             return
         for rec in records:
             if not rec.license and item.meta.get("license"):
@@ -547,24 +557,22 @@ class Orchestrator:
                 note.append(
                     "extract_expansion: 1 item -> N extracted records "
                     "(counted via extracted_records metric)")
-        self._mark_item_done(item)
 
         self._clean_batch.extend(records)
+        self._pending_items.append(done)
+        self._pending_urls.add(item.url)
         if len(self._clean_batch) >= self.cfg.collect.batch_size:
             await self._flush_clean_batch()
 
-    def _mark_item_done(self, item: RawItem) -> None:
-        """Record that this URL has been fully converted to records.
+    def _commit_items(self, items: list[tuple[str, str]]) -> None:
+        """Mark (url, frontier_url) pairs as fully processed.
 
         * ``processed``  - orchestrator-level idempotency (API + web items)
-        * ``frontier_url`` completion - deferred crawl handshake so a crash
-          between fetch and consume re-queues the URL on resume
+        * ``frontier_url`` completion - deferred crawl handshake, so a URL
+          fetched but not yet committed is re-queued on resume
         """
-        frontier_url = str(item.meta.get("frontier_url") or "")
-        if frontier_url:
-            with contextlib.suppress(Exception):
-                self.state.frontier_complete(frontier_url)
-        self.state.mark_processed(item.url)
+        self.state.commit_items([url for url, _ in items],
+                                [f for _, f in items if f])
 
     async def _flush_clean_batch(self, force: bool = False) -> None:
         shutting_down = (force or self.signal_stop.is_set()
@@ -575,6 +583,23 @@ class Orchestrator:
                 and not shutting_down:
             return
         batch, self._clean_batch = self._clean_batch, []
+        items, self._pending_items = self._pending_items, []
+        try:
+            await self._clean_and_store(batch)
+            # order matters: records on disk, then the dedup entries that
+            # describe them, then "done".  A crash before the last step only
+            # means these items are processed again.
+            self._cleaned_writer.sync()
+            self._rejected_writer.sync()
+            self._pipeline.index.commit()
+            self._commit_items(items)
+        except BaseException:
+            self._pipeline.index.rollback()
+            raise
+        finally:
+            self._pending_urls.difference_update(url for url, _ in items)
+
+    async def _clean_and_store(self, batch: list[Record]) -> None:
         result = await asyncio.to_thread(self._pipeline.process, batch)
         self.metrics.stage_in("clean", records=len(batch))
         for rec in result.kept:
@@ -650,7 +675,12 @@ class Orchestrator:
         def _run_verify() -> int:
             count = 0
             batch: list[Record] = []
+            # a batch replayed after a crash is in the cleaned stage twice
+            seen_ids: set[str] = set()
             for rec in iter_stage_records(self.workdir, Stage.CLEANED):
+                if rec.id in seen_ids:
+                    continue
+                seen_ids.add(rec.id)
                 batch.append(rec)
                 if len(batch) >= self.cfg.collect.batch_size:
                     count += self._verify_write_batch(batch, verifier)
