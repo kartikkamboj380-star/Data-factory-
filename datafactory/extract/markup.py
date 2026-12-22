@@ -35,6 +35,9 @@ _HTML_PRE_RE = re.compile(
     re.I | re.S)
 _HTML_LANG_RE = re.compile(r"\blang(?:uage)?-([\w+#-]+)", re.I)
 _HEADING_ID_RE = re.compile(r"^(#{1,6}\s.*?)\s*\{#[^}\n]*\}[ \t]*$", re.M)
+# kramdown attribute lines, with the "* TOC" placeholder they decorate
+_KRAMDOWN_RE = re.compile(
+    r"(?m)^(?:[ \t]*[*-][ \t]+TOC[ \t]*\n)?[ \t]*\{:[^}\n]*\}[ \t]*\n?")
 # only real HTML element names: "List<int>" or "<module>" in prose survive
 _HTML_TAG_RE = re.compile(
     r"</?(?:a|abbr|acronym|b|big|blockquote|body|br|caption|center|cite|col|"
@@ -77,6 +80,8 @@ def _pre_to_fence(m: re.Match[str]) -> str:
 def _clean_prose(prose: str) -> str:
     prose = _COMMENT_RE.sub("", prose)
     prose = _HEADING_ID_RE.sub(r"\1", prose)
+    if "{:" in prose:
+        prose = _KRAMDOWN_RE.sub("", prose)
     prose = _BADGE_RE.sub("", prose)
     prose = _IMAGE_RE.sub("", prose)
     prose = _REF_DEF_IMAGE_RE.sub("", prose)
@@ -139,6 +144,10 @@ _RST_REF_RE = re.compile(r"`([^`\n]+)`__?")
 _RST_FOOTNOTE_REF_RE = re.compile(r"(\s*)\[(#[\w-]*|\d+|\*)\]_")
 _RST_SIMPLE_BORDER_RE = re.compile(r"^=+(?:[ \t]+=+)+[ \t]*$")
 _RST_SUBSTITUTION_USE_RE = re.compile(r"\|[^|\s][^|\n]*\|")
+_RST_GRID_BORDER_RE = re.compile(r"^\+(?:[-=]+\+)+$")
+_RST_PARAM_FIELD_RE = re.compile(
+    r"^(\s*):(param|type|returns?|rtype|raises?|keyword|kwarg|var|ivar|cvar)"
+    r"(?:\s+([^:]+))?:\s*(.*)$")
 _RST_CODE_SPAN_RE = re.compile(r"(``.+?``|`[^`\n]*`)")
 _RST_BULLET_RE = re.compile(r"^\s*(?:[*+-]|\d+\.|#\.)\s+")
 _RST_FIELD_RE = re.compile(r"^:[\w -]+:(\s|$)")
@@ -299,9 +308,100 @@ def _simple_table(lines: list[str], i: int) -> tuple[list[str], int] | None:
         return None
     if not rows:
         return None
+    return _markdown_table(rows, header), j + 1
+
+
+def _grid_table(lines: list[str], i: int) -> tuple[list[str], int] | None:
+    """The RST grid table starting at ``lines[i]`` as a markdown table (column
+    spans keep their text in the first column); None for row spans."""
+    indent = _indent_of(lines[i])
+    bounds = [k for k, ch in enumerate(lines[i][indent:].rstrip()) if ch == "+"]
+    rows: list[list[str]] = []
+    cells: list[str] = []
+    header, j = 0, i + 1
+    while j < len(lines):
+        line = lines[j][indent:].rstrip()
+        if _RST_GRID_BORDER_RE.match(line):
+            if cells:
+                rows.append(cells)
+                cells = []
+            if "=" in line:
+                header = len(rows)
+        elif not line.startswith("|"):
+            break
+        elif "+-" in line or "+=" in line:
+            return None                     # a row span
+        else:
+            ends = [b for b in bounds[1:] if line[b:b + 1] == "|"]
+            parts = [line[a + 1:b].strip() for a, b in
+                     zip([bounds[0], *ends], ends or [len(line)])]
+            parts += [""] * (len(bounds) - 1 - len(parts))
+            cells = parts if not cells else [
+                f"{x} {y}".strip() for x, y in zip(cells, parts)]
+        j += 1
+    if cells or not rows:
+        return None
+    return _markdown_table([[_table_cell(c) for c in row] for row in rows],
+                           header), j
+
+
+def _list_table(block: list[str]) -> list[str]:
+    """``.. list-table::`` rows (bullets of bullets) as a markdown table."""
+    rows: list[list[str]] = []
+    for line in block:
+        row = re.match(r"[*-]\s+[*-](?:\s+|$)(.*)$", line)
+        cell = re.match(r"\s+[*-](?:\s+|$)(.*)$", line)
+        if row:
+            rows.append([row.group(1)])
+        elif cell and rows and _indent_of(line) <= 3:
+            rows[-1].append(cell.group(1))
+        elif line.strip() and rows:
+            rows[-1][-1] = f"{rows[-1][-1]} {line.strip()}".strip()
+    cells = [[_table_cell(re.sub(r"^\.\.\s+[\w-]+::\s*", "", c.strip()))
+              for c in row] for row in rows]
+    width = max(map(len, cells), default=0)
+    return _markdown_table([r + [""] * (width - len(r)) for r in cells], 1)
+
+
+def _markdown_table(rows: list[list[str]], header: int) -> list[str]:
+    if not rows:
+        return []
     header = header or 1
-    rows.insert(header, ["---"] * len(starts))
-    return ["", *(f"| {' | '.join(row)} |" for row in rows), ""], j + 1
+    lines = [f"| {' | '.join(row)} |" for row in rows]
+    lines.insert(header, "| " + " | ".join(["---"] * len(rows[0])) + " |")
+    return ["", *lines, ""]
+
+
+def _param_field(m: re.Match[str]) -> str:
+    indent, kind, name, text = m.groups()
+    name = (name or "").strip()
+    if kind == "param" and " " in name:
+        kind_name, _, name = name.rpartition(" ")
+        label = f"`{name}` ({kind_name})"
+    elif kind in ("param", "keyword", "kwarg", "var", "ivar", "cvar"):
+        label = f"`{name}`"
+    elif kind == "type":
+        label = f"`{name}` type"
+    elif kind.startswith("raise"):
+        label = f"Raises `{name}`" if name else "Raises"
+    else:
+        label = "Return type" if kind == "rtype" else "Returns"
+    return f"{indent}- {label}:" + (f" {text}" if text else "")
+
+
+def _signatures(first: str, lines: list[str], i: int) -> tuple[list[str], int]:
+    """An object directive's signatures (the argument plus any directly
+    following lines, joining ``\\`` continuations), and the next index."""
+    found = [first] if first else []
+    while (i < len(lines) and lines[i].strip()
+           and not lines[i].strip().startswith(":")):
+        extra = lines[i].strip()
+        if found and found[-1].endswith("\\"):
+            found[-1] = f"{found[-1][:-1].rstrip()} {extra}"
+        else:
+            found.append(extra)
+        i += 1
+    return found, i
 
 
 def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
@@ -318,7 +418,8 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
             if style not in levels:
                 levels.append(style)
             level = min(levels.index(style) + 1, 6)
-            out += ["", f"{'#' * level} {lines[i + 1].strip()}", ""]
+            title = lines[i + 1].strip().replace(" --- ", " — ")
+            out += ["", f"{'#' * level} {title}", ""]
             i += 3
             continue
         if (_RST_DOCINFO_RE.match(line)
@@ -333,11 +434,15 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
             if char not in levels:
                 levels.append(char)
             level = min(levels.index(char) + 1, 6)
-            out += ["", f"{'#' * level} {line.strip()}", ""]
+            out += ["", f"{'#' * level} {line.strip().replace(' --- ', ' — ')}",
+                    ""]
             i += 2
             continue
-        if _RST_SIMPLE_BORDER_RE.match(line.lstrip()):
-            table = _simple_table(lines, i)
+        border = line.strip()
+        if (_RST_SIMPLE_BORDER_RE.match(border)
+                or _RST_GRID_BORDER_RE.match(border)):
+            table = (_simple_table if border.startswith("=")
+                     else _grid_table)(lines, i)
             if table:
                 out += table[0]
                 i = table[1]
@@ -360,18 +465,30 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
         if _RST_EXPLICIT_RE.match(line):
             d = _RST_DIRECTIVE_RE.match(line)
             name = d.group(1).lower() if d else ""
-            block, i = _take_block(lines, i + 1, base)
+            arg = d.group(2) if d else ""
+            signatures, start = (_signatures(arg, lines, i + 1)
+                                 if name in _OBJECT_DIRECTIVES else ([], i + 1))
+            block, i = _take_block(lines, start, base)
             while block and block[0].startswith(":"):
                 block.pop(0)        # directive options
+            if name == "list-table":
+                out += _list_table(block)
+                continue
             body = _rst_body(block, levels)
-            arg = d.group(2) if d else ""
             if name in _DIRECTIVE_LABELS:
                 label = _DIRECTIVE_LABELS[name]
                 if name.startswith(("version", "deprecated")):
-                    arg = f"{arg.split()[0]}." if arg else ""
-                out += ["", f"{label} {arg}".rstrip(), *body, ""]
+                    version, _, note = arg.partition(" ")
+                    arg = f"{version}. {note}".strip() if version else ""
+                first = arg or next((b.strip() for b in body if b.strip()), "")
+                if first.lower().startswith(label.rstrip(":").lower()):
+                    label = ""      # "Note: Note that ..."
+                out += ["", f"{label} {arg}".strip(), *body, ""]
             elif name in _OBJECT_DIRECTIVES:
-                out += ["", f"`{d.group(2)}`", "", *body, ""]
+                prefix = (f"{name} " if name in ("class", "exception")
+                          else "")     # as Sphinx renders them
+                out += ["", *(f"`{prefix}{s}`" for s in signatures), "",
+                        *body, ""]
             elif name == "rubric":
                 out += ["", f"**{arg}**", ""]
             elif name in _CONTAINER_DIRECTIVES:
@@ -401,7 +518,9 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
             cut = min(_indent_of(b) for b in block)
             out += _fence([b[cut:] for b in block], "python")
             continue
-        out.append(_RST_AUTONUMBER_RE.sub(r"\g<1>1.", line))
+        field = _RST_PARAM_FIELD_RE.match(line)
+        out.append(_param_field(field) if field
+                   else _RST_AUTONUMBER_RE.sub(r"\g<1>1.", line))
         i += 1
     return out
 

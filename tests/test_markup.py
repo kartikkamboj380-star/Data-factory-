@@ -8,6 +8,7 @@ import json
 
 from datafactory.discovery.base import RawItem
 from datafactory.extract import extract_records_from_raw
+from datafactory.extract.chunking import Block, split_blocks
 from datafactory.extract.html_extract import extract_main_content
 from datafactory.extract.markup import (clean_markdown, rst_labels,
                                         rst_to_markdown)
@@ -219,3 +220,57 @@ def test_pypi_summary_is_not_repeated_and_rst_links_are_converted():
     assert rec.text.count("adds positive numbers") == 1
     assert "[the guide](https://example.org/g)" in rec.text
     assert "\r" not in rec.text and ">`_" not in rec.text
+
+
+def test_api_directives_keep_signatures_fields_and_notes():
+    out = rst_to_markdown(
+        "array --- Efficient arrays\n==========================\n\n"
+        ".. class:: FTP(host='', \\\n           timeout=None)\n\n"
+        "   Return a new instance.\n\n"
+        "   :param str host:\n      The hostname.\n"
+        "   :raises OSError: on failure\n\n"
+        "   .. versionchanged:: 3.9 Added *timeout*.\n\n"
+        ".. method:: get(key)\n            get(key, default)\n\n"
+        "   Return the value.\n\n.. note:: Note that order matters.\n")
+    assert out.startswith("# array — Efficient arrays")
+    assert "`class FTP(host='', timeout=None)`" in out
+    assert "- `host` (str):\n   The hostname." in out
+    assert "- Raises `OSError`: on failure" in out
+    assert "Changed in version 3.9. Added *timeout*." in out
+    assert "`get(key)`\n`get(key, default)`\n\nReturn the value." in out
+    assert "Note that order matters." in out and "Note: Note" not in out
+
+
+def test_list_and_grid_tables_become_markdown_tables():
+    out = rst_to_markdown(
+        ".. list-table::\n   :header-rows: 1\n\n"
+        "   * * feature\n     * in\n   * * .. data:: nested\n     * 2.2\n\n"
+        "+------+---------+\n| Type | Meaning |\n+======+=========+\n"
+        "| a    | first   |\n|      | letter  |\n+------+---------+\n"
+        "| spans both     |\n+------+---------+\n")
+    assert "| feature | in |\n| --- | --- |\n| nested | 2.2 |" in out
+    assert ("| Type | Meaning |\n| --- | --- |\n| a | first letter |\n"
+            "| spans both |  |") in out
+    assert "+--" not in out and "::" not in out
+
+
+def test_kramdown_attribute_lines_are_removed():
+    out = clean_markdown("# Guide\n\n* TOC\n{:toc}\n\n## One {#one}\n\n"
+                         "Text.\n{: .note}\n")
+    assert "TOC" not in out and "{" not in out and "## One" in out
+
+
+def test_splits_keep_signatures_and_table_headers():
+    rows = "".join(f"| key {i} | value number {i} |\n" for i in range(60))
+    table = "| Key | Value |\n| --- | --- |\n" + rows.rstrip()
+    [first, *rest] = split_blocks(
+        [Block("prose", "word " * 60), Block("prose", "`get(key)`"),
+         Block("prose", "Return the value stored for the key. " * 8)], 500)
+    assert [b.text for b in first] == ["word " * 60]
+    assert rest[0][0].text == "`get(key)`"
+    parts = [group[0].text for group in split_blocks(
+        [Block("prose", table)], 400)]
+    assert len(parts) > 2
+    assert all(p.startswith("| Key | Value |\n| --- | --- |\n| key ")
+               for p in parts)
+    assert sum(p.count("| key ") for p in parts) == 60

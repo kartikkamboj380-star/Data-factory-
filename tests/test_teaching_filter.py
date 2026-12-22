@@ -225,3 +225,70 @@ print(odd & small, odd | small)
 """
     out = structure_records(_doc(text, "reference"), teaching=True)
     assert any("empty = {}" in r.text for r in out)
+
+
+def test_contrasting_examples_stay_together():
+    text = """## Names
+
+Use names that a reader can pronounce and search for in the code base:
+
+**Bad:**
+
+```python
+import datetime
+ymdstr = datetime.date.today().strftime("%y-%m-%d")
+print(ymdstr)
+```
+
+**Good:**
+
+```python
+import datetime
+current_date: str = datetime.date.today().strftime("%y-%m-%d")
+print(current_date)
+```
+"""
+    [rec] = structure_records(_doc(text, "reference"), teaching=True)
+    assert rec.record_type == "docs_chunk"
+    assert "**Bad:**" in rec.text and "**Good:**" in rec.text
+
+
+def test_terminal_sessions_are_output_not_examples():
+    text = """## Running the script
+
+Save the program and run it to see the reported result of the sum:
+
+```python
+import sys
+numbers = [int(arg) for arg in sys.argv[1:]]
+print(sum(numbers))
+```
+
+```console
+$ python add.py 1 2 3
+6
+```
+
+Then try other inputs.
+"""
+    [rec] = structure_records(_doc(text, "reference"), teaching=True)
+    assert rec.record_type == "coding_qa"
+    assert "Output:\n\n```console\n$ python add.py" in rec.fields["explanation"]
+
+
+@pytest.mark.parametrize("code, kept", [
+    ('print "Accuracy: %f" % score\nfor x in items:\n    print x', 0),
+    ('print("Accuracy:", score)\nfor x in items:\n    print(x)', 1),
+])
+def test_python_2_readme_examples_are_dropped(code, kept):
+    text = f"""## Evaluate the model
+
+Report the accuracy and then every item that was classified wrongly:
+
+```python
+{code}
+```
+"""
+    out = structure_records(_doc(text), teaching=True,
+                            example_language="python")
+    assert len(out) == kept

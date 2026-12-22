@@ -62,6 +62,9 @@ _VERSION_HEADING_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}\)?$|^v\d+\.\d+(?:\.\d+)*$", re.I)
 # "2.2.1 Definition", "3. Loops": section numbers are not part of the title
 _SECTION_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)+\.?|\d+\.)\s+")
+# a paragraph of inline code only: an API signature, described by what follows
+_SIGNATURE_RE = re.compile(r"(?:^[ \t]*`[^`\n]+`[ \t]*(?:\n|$))+\Z")
+_TABLE_HEAD_RE = re.compile(r"^\|.*\|\n\|(?: ?:?---:? ?\|)+\n")
 
 
 @dataclass
@@ -170,7 +173,13 @@ def is_link_list(text: str) -> bool:
 
 
 def _split_prose(block: Block, max_chars: int) -> list[Block]:
-    """Split one oversized paragraph/list at line, then sentence, ends."""
+    """Split one oversized paragraph/list at line, then sentence, ends (a
+    table's header row is repeated in every part)."""
+    head = _TABLE_HEAD_RE.match(block.text)
+    if head and len(head.group()) < max_chars // 2:
+        rows = Block("prose", block.text[head.end():])
+        return [Block("prose", head.group() + part.text) for part in
+                _split_prose(rows, max_chars - len(head.group()))]
     if "\n" in block.text:
         units, joiner = block.text.split("\n"), "\n"
     else:
@@ -187,8 +196,23 @@ def _split_prose(block: Block, max_chars: int) -> list[Block]:
     return [Block("prose", p) for p in pieces if p.strip()]
 
 
+def _is_signature(block: Block) -> bool:
+    return block.kind == "prose" and bool(_SIGNATURE_RE.match(block.text))
+
+
+def _leads_on(block: Block, following: Block) -> bool:
+    """Whether ``block`` belongs with what follows it."""
+    if _is_signature(block):
+        return True
+    return (following.kind == "code" and block.kind == "prose"
+            and block.text.rstrip().endswith(":"))
+
+
 def split_blocks(blocks: list[Block], max_chars: int) -> list[list[Block]]:
-    """Group blocks into runs of at most ``max_chars`` (code is never cut)."""
+    """Group blocks into runs of at most ``max_chars`` (code is never cut).
+
+    A paragraph introducing code and API signatures move to the group of what
+    they introduce, and a mostly full group ends before a signature."""
     units: list[Block] = []
     for block in blocks:
         if block.kind == "prose" and len(block.text) > max_chars:
@@ -198,13 +222,14 @@ def split_blocks(blocks: list[Block], max_chars: int) -> list[list[Block]]:
     groups: list[list[Block]] = []
     size = 0
     for block in units:
-        if not groups or size + len(block.text) + 2 > max_chars:
+        if (not groups or size + len(block.text) + 2 > max_chars
+                or (size > max_chars * 2 // 3 and _is_signature(block)
+                    and not _is_signature(groups[-1][-1]))):
             carried: list[Block] = []
-            # keep "do this:" with the code it introduces
-            if (groups and block.kind == "code" and len(groups[-1]) > 1
-                    and groups[-1][-1].kind == "prose"
-                    and groups[-1][-1].text.rstrip().endswith(":")):
-                carried = [groups[-1].pop()]
+            while (groups and len(groups[-1]) > 1 and len(carried) < 3
+                    and _leads_on(groups[-1][-1],
+                                  carried[0] if carried else block)):
+                carried.insert(0, groups[-1].pop())
             groups.append(carried)
             size = sum(len(b.text) + 2 for b in carried)
         groups[-1].append(block)

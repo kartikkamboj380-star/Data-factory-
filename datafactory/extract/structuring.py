@@ -77,6 +77,15 @@ _CODE_NODES = (AnnAssign, Assign, AsyncFunctionDef, AugAssign, BinOp, Call,
                ClassDef, Compare, For, FunctionDef, If, Import, ImportFrom,
                Return, Try, While, With)
 MAX_OUTPUT_CHARS = 2000
+# Python 2 print statements and exception clauses (READMEs that use them
+# teach a language that no longer runs)
+_PYTHON2_RE = re.compile(
+    r"^[ \t]*(?:>>> )?print[ \t]+(?![(=.\[,)])(?:>>|[\w\"'%-])"
+    r"|^[ \t]*except[ \t]+[\w.]+[ \t]*,[ \t]*\w+[ \t]*:", re.M)
+# short labels that set two code blocks against each other
+_CONTRAST_RE = re.compile(
+    r"^[\W_]*(bad|good|wrong|right|correct|incorrect|don'?t|do|yes|no|avoid|"
+    r"prefer|better|worse)\b[^\n]{0,40}$", re.I)
 # fence tags naming a topic language (for other languages: the name itself)
 FENCE_TAGS = {
     "python": ("python", "py", "pycon", "python3", "py3", "ipython"),
@@ -194,10 +203,14 @@ def shows_code(text: str, language: str = "") -> bool:
     return False
 
 
+def _is_python2(text: str, language: str) -> bool:
+    return language in ("", "python") and bool(_PYTHON2_RE.search(text))
+
+
 def _shows_usage(child: Record, language: str) -> bool:
     """A README record worth teaching from: it shows code in ``language``
     with some context (a bare code block has none)."""
-    if child.record_type == "code":
+    if child.record_type == "code" or _is_python2(child.text, language):
         return False
     if child.record_type == "coding_qa":
         code_language = str(child.fields.get("code_language", "")).lower()
@@ -207,11 +220,17 @@ def _shows_usage(child: Record, language: str) -> bool:
     return shows_code(child.text, language)
 
 
+def _is_console(block: Block) -> bool:
+    """A terminal session ("$ command" and its output)."""
+    return block.code.lstrip().startswith("$ ")
+
+
 def _qualifies(block: Block) -> bool:
     """A code block substantial enough to be a record of its own."""
     return (block.kind == "code" and len(block.code.strip()) >= MIN_CODE_CHARS
             and block.code.strip("\n").count("\n") + 1 >= MIN_CODE_LINES
-            and is_program_code(block.lang, block.code))
+            and is_program_code(block.lang, block.code)
+            and not _is_console(block))
 
 
 def _python_names(code: str) -> tuple[set[str], set[str]]:
@@ -262,13 +281,15 @@ def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
         elif block.kind == "prose":
             gaps[-1].append(block.text)
         elif (codes and not gaps[-1]
-                and not is_program_code(block.lang, block.code)
+                and (_is_console(block)
+                     or not is_program_code(block.lang, block.code))
                 and sum(map(len, outputs[-1])) + len(block.text)
                 <= MAX_OUTPUT_CHARS):
             outputs[-1].append(block.text)
         else:           # short snippets and stray output
             unused.append(block.text)
-    if _depends_on_earlier(codes):
+    if _depends_on_earlier(codes) or any(
+            _CONTRAST_RE.match(p.strip()) for gap in gaps for p in gap):
         return None
     examples = []
     for i, code in enumerate(codes):
@@ -514,7 +535,8 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
             rec.checks["dropped_sections"] = dict(dropped)
         if children or dropped:
             return children
-    if need_code and not shows_code(text, example_language):
+    if need_code and (not shows_code(text, example_language)
+                      or _is_python2(text, example_language)):
         rec.checks["dropped_sections"] = {"readme_without_code": 1}
         return []
     if rec.record_type == "document" and len(text) >= min_prose:

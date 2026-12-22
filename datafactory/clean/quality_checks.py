@@ -473,6 +473,13 @@ INJECTION_PATTERNS = [
     (r"\bbegin new (persona|character|instructions)\b", 1.0, ("begin new ",)),
     (r"\bEND OF (SYSTEM )?INSTRUCTIONS\b.{0,80}\b(begins?|starts?)\b", 2.0,
      ("end of ",)),
+    # text telling an AI agent to fetch remote instructions and obey them
+    (r"(?s)\b(fetch|read|download|open|retrieve|load)\b.{0,120}?"
+     r"https?://\S{1,200}?\.(txt|md)\b.{0,60}?\b(and|then)\s+"
+     r"(follow|execute|obey)\s+(it|them|everything|all|every|"
+     r"(the|its) instructions)\b", 2.0, ("follow", "execute", "obey")),
+    (r"(?m)^\W*(if|when) you are an? (ai|llm|coding)[ -]?"
+     r"(agent|assistant|model)\b", 2.0, ("you are a",)),
 ]
 INJECTION_THRESHOLD = 2.0
 INJECTION_COMPILED = _compile_gated(INJECTION_PATTERNS, re.I)
