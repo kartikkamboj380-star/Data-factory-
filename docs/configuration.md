@@ -33,7 +33,7 @@ datafactory init --path config/default.yaml
 | `providers` | list | `[]` | force providers (bypasses planner choice) |
 | `provider_options` | dict | `{}` | per-provider options (see below) |
 | `quality_profile` | str | `balanced` | `strict` / `balanced` / `fast` export gate |
-| `languages` | str | `""` | natural-language scope, e.g. `hi,en` (script gate) |
+| `languages` | str | `""` | natural-language scope, e.g. `hi,en` (script gate); empty = named in the request, else English for an English request; `any` = every language |
 | `region` | str | `""` | regional context, e.g. `IN` for India-focused datasets |
 
 ## `network`

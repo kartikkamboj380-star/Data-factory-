@@ -67,6 +67,10 @@ _NATLANG_MAP = {"hindi": "hi", "english": "en", "bengali": "bn",
                 "punjabi": "pa", "odia": "or", "assamese": "as"}
 _NATLANG_RE = re.compile(
     r"\b(" + "|".join(_NATLANG_MAP) + r")\b", re.I)
+_ANY_LANGUAGE_RE = re.compile(
+    r"\b(multi-?lingual|(all|any) (natural )?languages?)\b", re.I)
+_ENGLISH_REQUEST_RE = re.compile(
+    r"\b(create|make|build|collect|generate|gather|prepare|get|give)\b", re.I)
 _INDIAN_CONTEXT_RE = re.compile(
     r"\b(india(n)?|bharat|indian gk|hindustan)\b", re.I)
 
@@ -255,6 +259,14 @@ def parse_instruction(instruction: str,
         region = "IN"
     if indian_context and "en" not in languages:
         languages.append("en")
+    if (_ANY_LANGUAGE_RE.search(text)
+            or cfg.languages.strip().lower() in ("any", "all")):
+        languages = []
+    elif (not languages and text.isascii()
+          and _ENGLISH_REQUEST_RE.search(text)):
+        languages = ["en"]
+        notes.append("no natural language named: keeping English text "
+                     "(set languages: any to keep every language)")
     language_cfg = ",".join(languages)
 
     # ----------------------------------------------------- topic label
@@ -601,7 +613,8 @@ def apply_config_overrides(plan: Plan, cfg: Config) -> Plan:
         plan.topic_label = _topic_label(cfg.topic)
         plan.keywords = topic_keywords(plan.topic, plan.dataset_type)
     if cfg.languages:
-        plan.languages = cfg.languages
+        plan.languages = ("" if cfg.languages.strip().lower() in ("any", "all")
+                          else cfg.languages)
     if cfg.region:
         plan.region = cfg.region
     if cfg.record_types:

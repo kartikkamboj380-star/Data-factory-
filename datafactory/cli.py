@@ -436,7 +436,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--output", "--workdir", dest="workdir", default=None,
                     help="output working directory")
     sp.add_argument("--language", default=None,
-                    help="natural language(s), e.g. 'en' or 'hi,en'")
+                    help="natural language(s), e.g. 'en' or 'hi,en'; 'any' keeps all")
     sp.add_argument("--record-types", default=None, dest="record_types",
                     help="comma list: qa,instruction,code,explanation,"
                          "tutorial,document or 'mixed'")
@@ -510,7 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["strict", "balanced", "fast"],
                     help="quality profile (strict exports VERIFIED only)")
     sp.add_argument("--language", default=None,
-                    help="natural-language scope, e.g. 'hi,en'")
+                    help="natural-language scope, e.g. 'hi,en'; 'any' keeps all")
     sp.add_argument("--region", default=None,
                     help="regional context, e.g. 'IN' for India")
     sp.add_argument("--keep-raw", action="store_true",

@@ -367,7 +367,7 @@ Layered: built-in defaults → `config/*.yaml` → environment
 | `quality.min_relevance` | `0.03` | topic-overlap floor |
 | `export.formats` | `[jsonl]` | jsonl/json/csv/txt/parquet |
 | `export.adapter_format` | `""` | `""` \| `chat` \| `instruction_io` |
-| `languages` / `region` | `""` | natural-language scope / regional context (e.g. `hi,en`, `IN`) |
+| `languages` / `region` | `""` | natural-language scope (`any` = every language; an English request naming none keeps English) / regional context (e.g. `hi,en`, `IN`) |
 | `record_types` | `[]` | restrict export record types (`qa`, `code`, …) |
 | `difficulty` | `""` | beginner/intermediate/advanced/expert focus |
 | `hardware_mode` / `max_ram_mb` | `auto` / `0` | hardware profile + RAM cap |
