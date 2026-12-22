@@ -321,7 +321,11 @@ def check_language(text: str, allowed: list[str], res: CheckResult) -> CheckResu
     allowed_scripts = {LANGUAGE_SCRIPT.get(c, c) for c in requested_codes}
     allowed_scripts |= requested_scripts
     code, conf = _profile_detect_language(text)
-    ld = _langdetect_top(text[:4000])
+    # langdetect is pure Python and ~100x slower than the profile detector:
+    # consult it only when a language-CODE request can actually benefit from
+    # same-script separation (script-name requests are answered by the
+    # script gate alone -- see _apply_language_scope).
+    ld = _langdetect_top(text[:4000]) if requested_codes else None
     if ld and (not code or code == "unknown" or conf < 0.5):
         # profile inconclusive: a confident langdetect guess fills the gap
         code, conf = ld
