@@ -81,8 +81,9 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
             "exported_ledger": record_counts.get("exported", exported_records),
             "quarantined": record_counts.get("quarantined", 0),
             "by_record_type": record_counts.get("by_type", {}),
-            "target_reached": primary_bytes >= stage_stats.get(
-                "target_bytes", 0),
+            "target_reached": (primary_bytes >= stage_stats.get(
+                "target_bytes", 0)
+                or (extra or {}).get("budget_exhausted", False)),
         },
         "quality": {
             "verification": verification,

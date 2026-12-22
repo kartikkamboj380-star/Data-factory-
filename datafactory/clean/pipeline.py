@@ -27,6 +27,7 @@ from ..quality.content_analysis import (danger_scan,
 from ..records import Record
 from ..storage.chunkstore import DedupIndex
 from . import quality_checks as qc
+from .quality_checks import stale_python2_scan
 from .dedup import MinHasher, exact_key, task_key
 
 log = logging.getLogger("datafactory.clean")
@@ -73,6 +74,9 @@ class CleanPipeline:
         out = CleanResult()
         for rec in records:
             self.process_one(rec, out)
+        # persist buffered dedup writes once per batch (fsync amortized
+        # across the whole batch instead of once per record)
+        self.index.commit()
         return out
 
     def process_one(self, rec: Record, out: CleanResult | None = None) -> None:
@@ -108,6 +112,7 @@ class CleanPipeline:
         qc.check_relevance(rec.text, self.keywords, self.min_relevance, res)
         qc.check_contamination(rec.text, res, title=rec.title)
         qc.check_prompt_injection(rec.text, res)
+        qc.check_context_free(rec.text, res)
         if self.cfg.enable_contradiction_check:
             qc.check_contradiction(rec.text, res)
         if not res.ok:
@@ -166,6 +171,13 @@ class CleanPipeline:
                     child.checks["safety_flags"] = hits
                     child.verdict_reasons.append("safety_flagged")
                     out.add_stat("safety_flagged", 1)
+        if self.cfg.stale_content_check:
+            for child in children:
+                hits = stale_python2_scan(child.text)
+                if hits:
+                    child.checks["stale_python2"] = hits
+                    child.verdict_reasons.append("stale_content")
+                    out.add_stat("stale_python2_flagged", 1)
         if self.difficulty and self.difficulty != "mixed":
             for child in children:
                 if not child.difficulty:

@@ -132,9 +132,13 @@ class JsonlWriter(ShardWriter):
         fh.close()
 
     def write(self, record: Record) -> int:
-        line = json.dumps(_public_fields(record, self.adapter),
-                          ensure_ascii=False,
-                          separators=(",", ":")) + "\n"
+        return self.write_bytes(
+            json.dumps(_public_fields(record, self.adapter),
+                       ensure_ascii=False,
+                       separators=(",", ":")) + "\n")
+
+    def write_bytes(self, line: str) -> int:
+        """Write a pre-serialized JSONL line: one encode, one write pass."""
         data = line.encode("utf-8")
         self._maybe_rotate(len(data))
         self._fh.write(line)

@@ -212,11 +212,15 @@ class DedupIndex:
         return row[0] if row else None
 
     def add_exact(self, key: str, record_id: str) -> None:
+        """Buffer an exact-key mapping; call ``commit()`` to persist a batch
+        atomically (one fsync per batch instead of one per record).  Within a
+        single process the in-memory cache in CleanPipeline catches duplicates
+        immediately, so buffering is safe for crash recovery: an uncommitted
+        batch is simply reprocessed on resume."""
         with self._lock:
             self._conn.execute(
                 "INSERT OR IGNORE INTO exact(key, record_id) VALUES (?,?)",
                 (key, record_id))
-            self._conn.commit()
 
     def lookup_bands(self, bands: list[str]) -> str | None:
         """Return record id sharing any band bucket (candidate near-duplicate)."""
@@ -232,19 +236,27 @@ class DedupIndex:
         return None
 
     def add_bands(self, bands: list[str], record_id: str) -> None:
+        """Buffer band-signature insertions; call ``commit`` to persist a
+        batch atomically."""
         with self._lock:
             self._conn.executemany(
                 "INSERT OR IGNORE INTO bands(band, sig, record_id) VALUES (?,?,?)",
                 [(str(i), sig, record_id) for i, sig in enumerate(bands)])
-            self._conn.commit()
 
     def set_signature(self, record_id: str, sig: list[int]) -> None:
+        """Buffer a MinHash signature; call ``commit`` to persist a batch."""
         import struct
         blob = struct.pack(f"<{len(sig)}Q", *sig)
         with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO signatures(record_id, sig) VALUES (?,?)",
                 (record_id, blob))
+
+    def commit(self) -> None:
+        """Durably flush all buffered dedup writes (one fsync per batch
+        instead of one per record — the clean pipeline calls this after each
+        processed batch)."""
+        with self._lock:
             self._conn.commit()
 
     def get_signature(self, record_id: str) -> list[int] | None:

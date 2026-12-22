@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..clean import CleanPipeline
+from ..clean import CleanPipeline, CleanResult
 from ..clean.dedup import exact_key
 from ..collect.fetcher import AsyncFetcher
 from ..config import Config
@@ -88,7 +88,11 @@ class Orchestrator:
         self.run_id = uuid.uuid4().hex[:12]
         self.engine_version = _ENGINE_VERSION
         self.git_commit = _git_commit()
-        self.policy = policy_from_config(cfg.quality_profile)
+        self.policy = policy_from_config(
+            cfg.quality_profile,
+            exclude_stale_content=cfg.quality.stale_content_exclude,
+            include_legacy_python2=cfg.quality.include_legacy_python2,
+        )
         cache_dir = (cfg.collect.cache_dir
                      or str(self.workdir / "cache"))
         self.cache = ContentAddressedCache(
@@ -152,6 +156,10 @@ class Orchestrator:
             "hardware", prof.effective_mode,
             cpu_cores=prof.cpu_cores, ram_mb=prof.ram_total_mb,
             gpu_available=prof.gpu.available)
+        # (Cleaning stays single-threaded per batch: it is CPU-bound Python
+        # work, so under the GIL a thread pool adds no throughput.  The
+        # dedup index still benefits from batched commits -- one fsync per
+        # batch instead of one per record -- in CleanPipeline.process.)
 
     def _check_disk_headroom(self) -> None:
         """Reserve disk space before starting; stop safely before exhaustion."""
@@ -576,8 +584,22 @@ class Orchestrator:
             return
         batch, self._clean_batch = self._clean_batch, []
         result = await asyncio.to_thread(self._pipeline.process, batch)
-        self.metrics.stage_in("clean", records=len(batch))
-        for rec in result.kept:
+        # CleanPipeline.process committed the buffered dedup writes; a second
+        # commit here is a cheap no-op that guards batches flushed by any
+        # other caller.
+        self._pipeline.index.commit()
+        self._write_clean_result(result, n_in=len(batch))
+
+    def _write_clean_result(self, result: CleanResult, n_in: int) -> None:
+        """Stage-writer + metrics side of a finished cleaning batch.
+
+        ``n_in`` is the number of parent records consumed for this batch
+        (1 parent -> N typed children is a documented transformation, so the
+        ledger counts accepted parents, not emitted children).
+        """
+        batch = result.kept  # kept children of this batch
+        self.metrics.stage_in("clean", records=n_in)
+        for rec in batch:
             text_bytes = len(rec.text.encode("utf-8"))
             self._cleaned_writer.write_record(rec)
             self.progress.add_bytes("cleaned_bytes", text_bytes)
@@ -586,9 +608,10 @@ class Orchestrator:
         # accepted counts *consumed parent records* (the documented
         # transformation: 1 parent -> N typed children) so the ledger
         # invariant in == accepted + rejected + quarantined holds exactly
+        kept = result.stats.get("kept", len(batch))
         self.metrics.stage_accept(
-            "clean", records=result.stats.get("kept", len(result.kept)),
-            bytes_=sum(len(r.text.encode("utf-8")) for r in result.kept))
+            "clean", records=kept,
+            bytes_=sum(len(r.text.encode("utf-8")) for r in batch))
         if any(k.startswith("typed:") for k in result.stats):
             n_children = sum(v for k, v in result.stats.items()
                              if k.startswith("typed:"))
@@ -597,7 +620,7 @@ class Orchestrator:
                     "clean").notes:
                 self.metrics.stage("clean").notes.append(
                     "children_expansion: 1 parent -> N typed children")
-        self._verifier.index_facts(result.kept)
+        self._verifier.index_facts(batch)
         for rec, _reasons in result.rejected:
             rec.text = rec.text[:2000]   # bounded reject log (disk safety)
             self._rejected_writer.write_record(rec)
@@ -732,11 +755,18 @@ class Orchestrator:
         from ..export.writers import _public_fields
         primary_writer = writers[0]
 
-        def _record_size(r: Record) -> int:
-            """Exact serialized size in the PRIMARY format (byte budget)."""
+        def _serialized(r: Record) -> tuple[str, int]:
+            """Primary-format serialization produced once per record:
+            the exact bytes feed both the budget check and the write."""
             line = json.dumps(_public_fields(r), ensure_ascii=False,
                               separators=(",", ":")) + "\n"
-            return len(line.encode("utf-8"))
+            return line, len(line.encode("utf-8"))
+
+        def _write_primary(writer, rec: Record, line: str) -> int:
+            write_bytes = getattr(writer, "write_bytes", None)
+            if write_bytes is not None:
+                return write_bytes(line)
+            return writer.write(rec)
 
         def _do_export() -> None:
             nonlocal n_exported, n_quarantined
@@ -777,7 +807,7 @@ class Orchestrator:
                     self.metrics.stage_quarantine("export")
                     continue
                 seen_final_keys.add(fkey)
-                rec_size = _record_size(rec)
+                line, rec_size = _serialized(rec)
                 if not allow_overshoot and \
                         exported_bytes + rec_size > export_budget:
                     budget_skipped += 1
@@ -790,7 +820,7 @@ class Orchestrator:
                     continue
                 # primary format first; its exact serialized size feeds
                 # the byte accounting, then the mirror formats follow
-                exported_bytes += primary_writer.write(rec)
+                exported_bytes += _write_primary(primary_writer, rec, line)
                 for w in writers[1:]:
                     w.write(rec)
                 n_exported += 1

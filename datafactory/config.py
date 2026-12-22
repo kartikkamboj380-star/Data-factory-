@@ -94,6 +94,20 @@ class QualityConfig:
     # flag dangerous commands/code (chmod 777, shell=True, rm -rf /...);
     # flagged records cap at LIKELY and are quarantined in strict mode
     safety_flags: bool = True
+    # flag Python-2-only/stale constructs (print statement, xrange,
+    # urllib2, except E, v ...); flagged records cap at LIKELY and are
+    # quarantined in strict mode so legacy material is never silently
+    # presented as current training data
+    stale_content_check: bool = True
+    # When True, stale Python-2-only content is EXCLUDED from current
+    # Python training exports in ALL quality profiles (balanced included),
+    # not just strict.  Set include_legacy_python2=True to opt into a
+    # separate legacy-data export instead.
+    stale_content_exclude: bool = True
+    # Opt-in: allow stale Python-2 records into the current-Python export
+    # as a separate legacy-data stream.  Only meaningful when
+    # stale_content_exclude is True.
+    include_legacy_python2: bool = False
 
 
 @dataclass
