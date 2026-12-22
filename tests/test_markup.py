@@ -313,3 +313,14 @@ def test_substitutions_defined_over_several_lines():
         ".. |flag_r| replace::\n   Open the existing database\n   for reading.\n\n"
         "* ``'r'``: |flag_r|\n")
     assert "`'r'`: Open the existing database for reading." in out
+
+
+def test_headerless_tables_do_not_promote_a_data_row():
+    out = rst_to_markdown(
+        "======  ======\nfoo     bar\n======  ======\n\n"
+        "+-----+-----+\n| a   | b   |\n+-----+-----+\n| c   | d   |\n"
+        "+-----+-----+\n\n"
+        ".. list-table::\n\n   * * a\n     * b\n\n   * * c\n     * d\n")
+    assert "|  |  |\n| --- | --- |\n| foo | bar |" in out
+    assert "|  |  |\n| --- | --- |\n| a | b |\n| c | d |" in out
+    assert out.count("|  |  |") == 3

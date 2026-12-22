@@ -363,7 +363,7 @@ def _grid_table(lines: list[str], i: int) -> tuple[list[str], int] | None:
                            header), j
 
 
-def _list_table(block: list[str]) -> list[str]:
+def _list_table(block: list[str], header_rows: int = 0) -> list[str]:
     """``.. list-table::`` rows (bullets of bullets) as a markdown table."""
     rows: list[list[str]] = []
     for line in block:
@@ -378,13 +378,16 @@ def _list_table(block: list[str]) -> list[str]:
     cells = [[_table_cell(re.sub(r"^\.\.\s+[\w-]+::\s*", "", c.strip()))
               for c in row] for row in rows]
     width = max(map(len, cells), default=0)
-    return _markdown_table([r + [""] * (width - len(r)) for r in cells], 1)
+    return _markdown_table([r + [""] * (width - len(r)) for r in cells],
+                           header_rows)
 
 
 def _markdown_table(rows: list[list[str]], header: int) -> list[str]:
     if not rows:
         return []
-    header = header or 1
+    if not header:      # headerless: the data rows must stay data rows
+        rows = [[""] * len(rows[0]), *rows]
+        header = 1
     lines = [f"| {' | '.join(row)} |" for row in rows]
     lines.insert(header, "| " + " | ".join(["---"] * len(rows[0])) + " |")
     return ["", *lines, ""]
@@ -487,10 +490,17 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
             signatures, start = (_signatures(arg, lines, i + 1)
                                  if name in _OBJECT_DIRECTIVES else ([], i + 1))
             block, i = _take_block(lines, start, base)
+            header_rows = 0
+            if name == "list-table":
+                for option in block:
+                    m = re.match(r":header-rows:\s*(\d+)", option)
+                    if m:
+                        header_rows = int(m.group(1))
+                        break
             while block and block[0].startswith(":"):
                 block.pop(0)        # directive options
             if name == "list-table":
-                out += _list_table(block)
+                out += _list_table(block, header_rows)
                 continue
             body = _rst_body(block, levels)
             if name in _DIRECTIVE_LABELS:
