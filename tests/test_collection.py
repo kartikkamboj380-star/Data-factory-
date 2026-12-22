@@ -52,6 +52,29 @@ def _discover(provider_name: str, ctx: DiscoveryContext) -> list:
     return asyncio.run(go())
 
 
+@pytest.fixture(autouse=True)
+def _github_token(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+
+
+def test_reference_provider_reads_raw_files_without_a_token(monkeypatch):
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    fetcher = FakeFetcher({
+        "https://raw.githubusercontent.com/o/docs/v1/README.md":
+            b"# Guide\n\nA complete guide.\n",
+        f"{API}/repos/o/docs/contents/FAQ.md?ref=v1": b"# FAQ\n\nAnswers.\n",
+    })
+    sources = [{"topics": ("demo",), "repo": "o/docs", "ref": "v1",
+                "paths": ("README.md", "FAQ.md"), "license": "MIT"}]
+    ctx = DiscoveryContext(fetcher=fetcher, config=Config(), topic="demo",
+                           provider_options={"sources": sources})
+    items = _discover("reference", ctx)
+    assert [i.body[:6] for i in items] == [b"# Guid", b"# FAQ\n"]
+    assert fetcher.seen.count(
+        f"{API}/repos/o/docs/contents/README.md?ref=v1") == 0
+
+
 def test_reference_provider_lists_filters_and_links_documents():
     listing = [{"type": "file", "name": name, "path": f"Doc/{name}",
                 "size": size} for name, size in

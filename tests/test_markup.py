@@ -160,3 +160,12 @@ def test_overlined_titles_keep_their_text():
 def test_empty_links_are_removed():
     out = clean_markdown("See [](https://x.org) the <a href='u'></a>guide.\n")
     assert "](" not in out and "guide" in out
+
+
+def test_transitions_auto_numbers_and_build_substitutions():
+    page = ("Intro\n=====\n\nBefore.\n\n----\n\n#. First\n#. Second\n\n"
+            "Run |python_bin| here.\n\n===============\n\nAfter.\n")
+    out = rst_to_markdown(page, substitutions={"python_bin": "`python3`"})
+    assert "----" not in out and "====" not in out
+    assert "1. First\n1. Second" in out
+    assert "Run `python3` here." in out

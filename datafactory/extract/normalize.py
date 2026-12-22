@@ -31,10 +31,11 @@ _HTML_BODY_RE = re.compile(r"<(p|div|h[1-6]|article|pre)\b", re.I)
 
 
 def _to_markdown(text: str, ctype: str,
-                 labels: dict[str, str] | None = None) -> str:
+                 labels: dict[str, str] | None = None,
+                 substitutions: dict[str, str] | None = None) -> str:
     """Markdown/RST source -> clean markdown (never through the HTML parser)."""
     if ctype.startswith(_RST_TYPES) or looks_like_rst(text):
-        text = rst_to_markdown(text, labels)
+        text = rst_to_markdown(text, labels, substitutions)
     return clean_markdown(text)
 
 
@@ -240,7 +241,8 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
     text = body.decode("utf-8", "replace")
     text = _FRONT_MATTER_RE.sub("", text, count=1)
     if is_markup:
-        text = _to_markdown(text, ctype, item.meta.get("rst_labels"))
+        text = _to_markdown(text, ctype, item.meta.get("rst_labels"),
+                            item.meta.get("rst_substitutions"))
     if len(text.strip()) < 80:
         return []
     rec = _base_record(item)

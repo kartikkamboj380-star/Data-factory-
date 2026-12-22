@@ -1,7 +1,8 @@
 """Curated reference provider: authoritative tutorials from GitHub.
 
 Lists the configured files through the GitHub contents API (pinned ref),
-fetches them and resolves reStructuredText cross-references across the whole
+fetches them (without a token from raw.githubusercontent.com, which does not
+use the 60 requests/hour unauthenticated API quota) and resolves reStructuredText cross-references across the whole
 collection, so "see :ref:`tut-match`" names the section it points to.
 Sources live in :mod:`datafactory.discovery.reference_sources`.
 """
@@ -22,6 +23,7 @@ from .github_provider import API, _headers
 
 log = logging.getLogger("datafactory.provider.reference")
 
+RAW = "https://raw.githubusercontent.com"
 _SUFFIXES = (".md", ".rst")
 _MAX_FILE_BYTES = 400_000
 _REF_TARGET_RE = re.compile(r":ref:`(?:[^`<]*<)?([^`<>]+?)>?`")
@@ -60,11 +62,7 @@ class ReferenceProvider(SourceProvider):
             async with semaphore:
                 if ctx.should_stop():
                     return path, b""
-                res = await ctx.fetcher.fetch(
-                    f"{API}/repos/{repo}/contents/{path}?ref={ref}",
-                    headers={**_headers(),
-                             "Accept": "application/vnd.github.raw+json"},
-                    check_robots=False)
+                res = await self._fetch_file(repo, ref, path, ctx)
             if not res.ok:
                 log.warning("reference: %s/%s not fetched (status=%s)",
                             repo, path, res.status)
@@ -92,8 +90,22 @@ class ReferenceProvider(SourceProvider):
                     "license_url": str(source.get("license_url", "")),
                     "rst_labels": {t: labels[t] for t in targets
                                    if t in labels},
+                    "rst_substitutions":
+                        dict(source.get("substitutions", {})),
                 })
         log.info("reference: %s: %d files", repo, len(files))
+
+    async def _fetch_file(self, repo: str, ref: str, path: str,
+                          ctx: DiscoveryContext) -> Any:
+        headers = {**_headers(), "Accept": "application/vnd.github.raw+json"}
+        if "Authorization" not in headers:
+            res = await ctx.fetcher.fetch(f"{RAW}/{repo}/{ref}/{path}",
+                                          check_robots=False)
+            if res.ok:
+                return res
+        return await ctx.fetcher.fetch(
+            f"{API}/repos/{repo}/contents/{path}?ref={ref}",
+            headers=headers, check_robots=False)
 
     async def _list_files(self, source: dict[str, Any], repo: str, ref: str,
                           ctx: DiscoveryContext) -> list[str]:

@@ -126,6 +126,9 @@ _RST_DOCINFO_RE = re.compile(
 _RST_SUBSTITUTION_DEF_RE = re.compile(
     r"^\.\.\s+\|([^|\n]+)\|\s+(replace|image|unicode)::[ \t]*(.*)$", re.M)
 _CODE_SPAN_RE = re.compile(r"(`[^`\n]*`)")
+# a punctuation run on its own between blank lines is a transition, not text
+_RST_TRANSITION_RE = re.compile(r"^([=\-~^*+#.:_])\1{3,}[ \t]*$")
+_RST_AUTONUMBER_RE = re.compile(r"^(\s*)#\.(?=\s)")
 _PYTHONIC_RE = re.compile(
     r"^\s*(>>>|def \w|class \w|(from \w[\w.]* )?import \w|for \w+ in |"
     r"print\(|if .+:\s*$|\w+(\.\w+)* = )", re.M)
@@ -242,7 +245,9 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
             out += ["", f"{'#' * level} {lines[i + 1].strip()}", ""]
             i += 3
             continue
-        if _RST_DOCINFO_RE.match(line):
+        if (_RST_DOCINFO_RE.match(line)
+                or (_RST_TRANSITION_RE.match(line) and not nxt.strip()
+                    and (not out or not out[-1].strip()))):
             i += 1
             continue
         if (line.strip() and _indent_of(line) == 0
@@ -314,7 +319,7 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
             cut = min(_indent_of(b) for b in block)
             out += _fence([b[cut:] for b in block], "python")
             continue
-        out.append(line)
+        out.append(_RST_AUTONUMBER_RE.sub(r"\g<1>1.", line))
         i += 1
     return out
 
@@ -334,16 +339,21 @@ def _substitute(prose: str, subs: dict[str, str]) -> str:
 
 
 def rst_to_markdown(text: str,
-                    labels: dict[str, str] | None = None) -> str:
+                    labels: dict[str, str] | None = None,
+                    substitutions: dict[str, str] | None = None) -> str:
     """Convert the common reStructuredText constructs to markdown.
 
-    ``labels`` (see :func:`rst_labels`) resolves cross-file references.
+    ``labels`` (see :func:`rst_labels`) resolves cross-file references;
+    ``substitutions`` (markdown) supplies ``|name|`` values that a build
+    configuration would define.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8)
     lines = lines.split("\n")
     known = {**(labels or {}), **rst_labels(text)}
-    subs = {m.group(1): (m.group(3).strip() if m.group(2) == "replace" else "")
-            for m in _RST_SUBSTITUTION_DEF_RE.finditer(text)}
+    subs = dict(substitutions or {})
+    for m in _RST_SUBSTITUTION_DEF_RE.finditer(text):
+        subs[m.group(1)] = (_rst_inline(m.group(3).strip(), known)
+                            if m.group(2) == "replace" else "")
     while lines and (not lines[0].strip() or _RST_FIELD_RE.match(lines[0])):
         lines.pop(0)                  # file-level field list (":tocdepth:")
     body = "\n".join(_rst_body(lines, []))
