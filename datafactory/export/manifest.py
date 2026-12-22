@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from ..licensing import license_family
 from ..records import Record
@@ -23,6 +24,12 @@ def _license_counts(records: Iterable[Record]) -> dict[str, int]:
     return dict(counts.most_common(50))
 
 
+def target_reached(exported_bytes: int, target_bytes: int,
+                   tolerance: float = 0.03) -> bool:
+    """The one rule: bytes on disk >= target * (1 - tolerance)."""
+    return exported_bytes >= target_bytes * (1.0 - tolerance)
+
+
 def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
                    target_size: str, stage_stats: dict[str, Any],
                    record_counts: dict[str, int],
@@ -32,6 +39,8 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
                    export_files: dict[str, list[dict[str, Any]]],
                    licenses: dict[str, int],
                    created_at: str | None = None,
+                   target_tolerance: float = 0.03,
+                   splits: dict[str, int] | None = None,
                    extra: dict[str, Any] | None = None) -> dict[str, Any]:
     exported_bytes = sum(
         f.get("bytes", 0)
@@ -81,8 +90,12 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
             "exported_ledger": record_counts.get("exported", exported_records),
             "quarantined": record_counts.get("quarantined", 0),
             "by_record_type": record_counts.get("by_type", {}),
-            "target_reached": primary_bytes >= stage_stats.get(
-                "target_bytes", 0),
+            # within tolerance of the byte target, or the export consumed
+            # its entire hard budget (the honest "we delivered all we could")
+            "target_reached": (target_reached(
+                primary_bytes, stage_stats.get("target_bytes", 0),
+                target_tolerance)
+                or bool((extra or {}).get("budget_exhausted", False))),
         },
         "quality": {
             "verification": verification,
@@ -104,7 +117,8 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
             lic: license_family(lic) for lic in list(licenses)[:50]},
         "files": export_files,
         "file_checksums_sha256": checksums,
-        "splits": {"train": exported_records},
+        "splits": (splits if splits is not None
+                   else {"train": exported_records}),
     }
     if extra:
         manifest["extra"] = extra

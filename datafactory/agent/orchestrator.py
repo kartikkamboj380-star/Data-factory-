@@ -21,39 +21,61 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import shutil
 import signal
+import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
+from .. import __version__ as _ENGINE_VERSION
 from ..clean import CleanPipeline
-from ..clean.dedup import exact_key
 from ..collect.fetcher import AsyncFetcher
 from ..config import Config
-from ..discovery import (DiscoveryContext, RawItem, get_provider,
-                         load_all_providers, topic_keywords)
-from ..export.hf import write_hf_layout
-from ..export.manifest import build_manifest, write_manifest
+from ..discovery import (
+    DiscoveryContext,
+    RawItem,
+    get_provider,
+    load_all_providers,
+    topic_keywords,
+)
+from ..export.dataset import ExportOutcome, export_dataset, provider_report
+from ..export.hf import SplitWriter, write_attributions, write_hf_layout
+from ..export.manifest import build_manifest, target_reached, write_manifest
+from ..export.quarantine import ReasonReport
 from ..export.writers import make_writer
 from ..extract import extract_records_from_raw
+from ..licensing import normalize_license
 from ..quality import Verifier, admission_check, policy_from_config
+from ..quality.language import LANGUAGE_SCRIPT
 from ..records import Record, Stage
 from ..report.metrics import Metrics
+from ..storage import (
+    DedupIndex,
+    JobState,
+    Phase,
+    ProgressTracker,
+    ResourceMonitor,
+    StageWriter,
+    iter_stage_records,
+    stage_bytes,
+    stage_dir,
+    stage_stats,
+)
 from ..storage.cache import ContentAddressedCache
-from ..storage import (DedupIndex, JobState, Phase, ProgressTracker,
-                       ResourceMonitor, StageWriter, iter_stage_records,
-                       stage_bytes, stage_dir, stage_stats)
-import subprocess
-import uuid
 from ..util import human_size, now_iso, parse_size
-from .. import __version__ as _ENGINE_VERSION
 from .llm import LLMClient, build_llm
 from .planner import Plan, apply_config_overrides, build_plan
 from .tools import TOOL_SCHEMAS, ToolExecutor
 
 log = logging.getLogger("datafactory.orchestrator")
+
+# a request about these keeps README setup sections
+_SETUP_TOPIC_RE = re.compile(
+    r"(?i)\b(install|setup|set up|packag|deploy|environment)")
 
 
 class Orchestrator:
@@ -82,13 +104,25 @@ class Orchestrator:
         self._pipeline: CleanPipeline | None = None
         self._verifier: Verifier | None = None
         self._clean_batch: list[Record] = []
+        # collected items whose records are still in _clean_batch:
+        # (url, frontier_url), marked done only once the batch is durable
+        self._pending_items: list[tuple[str, str]] = []
+        self._pending_urls: set[str] = set()
         self._budget_hit = False
         self._provider_results: dict[str, str] = {}
         self.metrics = Metrics()
         self.run_id = uuid.uuid4().hex[:12]
         self.engine_version = _ENGINE_VERSION
         self.git_commit = _git_commit()
-        self.policy = policy_from_config(cfg.quality_profile)
+        # unknown licenses stay out unless configured; strict always does.
+        # stale Python-2-only content is excluded unless legacy data is
+        # explicitly opted into (both gates run in admission_check).
+        self.policy = policy_from_config(
+            cfg.quality_profile,
+            require_known_license=(cfg.quality_profile == "strict"
+                                   or not cfg.export.include_unknown_license),
+            exclude_stale_content=cfg.quality.stale_content_exclude,
+            include_legacy_python2=cfg.quality.include_legacy_python2)
         cache_dir = (cfg.collect.cache_dir
                      or str(self.workdir / "cache"))
         self.cache = ContentAddressedCache(
@@ -104,9 +138,19 @@ class Orchestrator:
     def _bump(self, key: str, n: int = 1) -> None:
         self.counters_local[key] = self.counters_local.get(key, 0) + n
 
+    def _counters(self) -> dict[str, int]:
+        """Persisted totals plus the increments not flushed yet."""
+        totals = self.state.counters()
+        for key, value in self.counters_local.items():
+            totals[key] = totals.get(key, 0) + value
+        return totals
+
     def _flush_counters(self, force: bool = False) -> None:
         now = time.monotonic()
-        if not force and now - self._counter_flushed < 2.0:
+        # while a batch is uncommitted its counters stay in memory, so a
+        # crash does not leave counts for work that resume will redo
+        if not force and (self._pending_items
+                          or now - self._counter_flushed < 2.0):
             return
         if self.counters_local:
             self.state.add_counters(self.counters_local)
@@ -152,6 +196,10 @@ class Orchestrator:
             "hardware", prof.effective_mode,
             cpu_cores=prof.cpu_cores, ram_mb=prof.ram_total_mb,
             gpu_available=prof.gpu.available)
+        # (Cleaning stays single-threaded per batch: it is CPU-bound Python
+        # work, so under the GIL a thread pool adds no throughput.  The
+        # dedup index still benefits from batched commits -- one fsync per
+        # batch instead of one per record -- in CleanPipeline.process.)
 
     def _check_disk_headroom(self) -> None:
         """Reserve disk space before starting; stop safely before exhaustion."""
@@ -173,19 +221,9 @@ class Orchestrator:
                  if c.strip()]
         if not codes:
             return
-        script_map = {"en": "latin", "es": "latin", "fr": "latin",
-                      "de": "latin", "pt": "latin", "it": "latin",
-                      "hi": "devanagari", "mr": "devanagari", "ne": "devanagari",
-                      "bn": "bengali", "ar": "arabic", "ur": "arabic",
-                      "fa": "arabic", "ru": "cyrillic", "uk": "cyrillic",
-                      "zh": "cjk", "ja": "cjk", "ko": "cjk"}
-        scripts = []
-        for code in codes:
-            for prefix, script in script_map.items():
-                if code == prefix or code.startswith(prefix + "-"):
-                    scripts.append(script)
-                    break
-        scripts = list(dict.fromkeys(scripts))
+        scripts = list(dict.fromkeys(
+            LANGUAGE_SCRIPT[code.split("-")[0]] for code in codes
+            if code.split("-")[0] in LANGUAGE_SCRIPT))
         if scripts:
             self.cfg.quality.languages_allowed = scripts
 
@@ -238,7 +276,7 @@ class Orchestrator:
     def _agent_progress(self) -> dict[str, Any]:
         return {
             "phase": self.state.get_phase(),
-            "counters": {**self.state.counters(), **self.counters_local},
+            "counters": self._counters(),
             "stages_bytes": {s.value: stage_bytes(self.workdir, s)
                              for s in Stage},
             "frontier": self.state.frontier_counts(),
@@ -298,7 +336,7 @@ class Orchestrator:
         except asyncio.CancelledError:
             await self._pause()
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("job failed")
             self._note_error(f"fatal:{type(exc).__name__}:{exc}")
             self.state.set_phase(Phase.FAILED, error=str(exc)[:1000])
@@ -339,14 +377,25 @@ class Orchestrator:
         self._rejected_writer = StageWriter(
             self.workdir / "stages" / "rejected", shard)
         if self._pipeline is None:
+            teaching = (self.plan.dataset_type != "technical_docs"
+                        and not _SETUP_TOPIC_RE.search(self.plan.topic or ""))
+            language = getattr(self.plan, "language", "")
             self._pipeline = CleanPipeline(
-                cfg.quality, DedupIndex(self.workdir / "dedup.sqlite"),
+                cfg.quality,
+                DedupIndex(self.workdir / "dedup.sqlite", autocommit=False),
                 topic_keywords=topic_keywords(self.plan.topic,
                                               self.plan.dataset_type),
                 min_relevance=cfg.quality.min_relevance,
                 record_types=getattr(self.plan, "record_types", []),
                 difficulty=getattr(self.plan, "difficulty", ""),
-                topic_language=getattr(self.plan, "language", ""))
+                topic_language=language,
+                natural_languages=(getattr(self.plan, "languages", "")
+                                   or "").split(","),
+                teaching=teaching,
+                # programming datasets: READMEs contribute code examples
+                example_language=(language if teaching and (
+                    language or self.plan.dataset_type == "programming")
+                    else None))
         if self._verifier is None:
             self._verifier = Verifier(cfg.quality,
                                       self.workdir / "verification.sqlite")
@@ -364,37 +413,17 @@ class Orchestrator:
         queue: asyncio.Queue[RawItem | None] = asyncio.Queue(
             maxsize=max(16, cfg.collect.queue_size))
 
-        # each provider task receives its own DiscoveryContext (no shared
-        # mutable provider_options between concurrent providers)
-        tasks = [
-            asyncio.create_task(
-                self._provider_task(p, self._make_ctx(fetcher), queue))
-            for p in self.plan.providers
-        ]
+        # tiers run in order and stop at the byte budget, so the best
+        # sources are collected first and weaker ones only fill the rest
+        tiers: dict[int, list] = {}
+        for p in self.plan.providers:
+            tiers.setdefault(int(p.options.get("tier", 1)), []).append(p)
+        tasks: list[asyncio.Task] = []
         try:
-            remaining = len(tasks)
-            while remaining > 0:
-                if self.signal_stop.is_set():
+            for tier in sorted(tiers):
+                if self._budget_hit or self.signal_stop.is_set():
                     break
-                try:
-                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    if self._check_budget():
-                        break
-                    self._flush_counters()
-                    continue
-                if item is None:
-                    remaining -= 1
-                    continue
-                if self._check_budget():
-                    break
-                try:
-                    await self._consume_item(item)
-                except Exception as exc:  # noqa: BLE001
-                    self._note_error(
-                        f"consume:{type(exc).__name__}:{exc}")
-                    log.warning("failed to process %s: %s", item.url, exc)
-                self._flush_counters()
+                await self._collect_from(tiers[tier], fetcher, queue, tasks)
         finally:
             self.provider_stop.set()
             for t in tasks:
@@ -404,6 +433,42 @@ class Orchestrator:
             self._close_writers()
             await fetcher.close()
         log.info("collection finished: %s", self._stage_summary())
+
+    async def _collect_from(self, providers: list, fetcher: AsyncFetcher,
+                            queue: asyncio.Queue,
+                            tasks: list[asyncio.Task]) -> None:
+        """Run ``providers`` concurrently, consuming until all finish or
+        the collection budget is reached."""
+        # each provider task receives its own DiscoveryContext (no shared
+        # mutable provider_options between concurrent providers)
+        started = [
+            asyncio.create_task(
+                self._provider_task(p, self._make_ctx(fetcher), queue))
+            for p in providers
+        ]
+        tasks.extend(started)
+        remaining = len(started)
+        while remaining > 0:
+            if self.signal_stop.is_set():
+                break
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                if self._check_budget():
+                    break
+                self._flush_counters()
+                continue
+            if item is None:
+                remaining -= 1
+                continue
+            if self._check_budget():
+                break
+            try:
+                await self._consume_item(item)
+            except Exception as exc:  # noqa: BLE001
+                self._note_error(f"consume:{type(exc).__name__}:{exc}")
+                log.warning("failed to process %s: %s", item.url, exc)
+            self._flush_counters()
 
     def _make_ctx(self, fetcher: AsyncFetcher) -> DiscoveryContext:
         assert self.plan is not None
@@ -422,12 +487,12 @@ class Orchestrator:
         if self._budget_hit:
             return True
         reasons = []
-        # Overshoot factor: stage files carry full record metadata while the
-        # export schema is leaner (~3% smaller) and verification may drop a
-        # little — collecting to 105% of target makes the *exported* primary
-        # format land at/above the requested size without padding.
-        budget_target = int(self.plan.target_bytes * 1.05)
-        if stage_bytes(self.workdir, Stage.CLEANED) >= budget_target:
+        # Overshoot: verification still rejects some records and the export
+        # has a hard byte cap, so collect 20% more than the target of what
+        # can actually be exported (unknown licenses cannot, by default)
+        exportable = (self.counters_local.get("exportable_bytes", 0)
+                      + self.state.get_counter("exportable_bytes"))
+        if exportable >= int(self.plan.target_bytes * 1.2):
             reasons.append("cleaned_target_reached")
         if stage_bytes(self.workdir, Stage.RAW) >= self.cfg.max_raw_bytes:
             reasons.append("max_raw_bytes")
@@ -489,7 +554,8 @@ class Orchestrator:
     async def _consume_item(self, item: RawItem) -> None:
         if not item.body:
             return
-        if self.state.url_processed(item.url):
+        if (item.url in self._pending_urls
+                or self.state.url_processed(item.url)):
             self._bump("skipped_resume")
             # an arrival that is skipped still entered the ledger (byte
             # counters are NOT double-counted)
@@ -503,6 +569,7 @@ class Orchestrator:
         self._bump("pages" if "html" in (item.content_type or "")
                    else "payloads")
 
+        done = (item.url, str(item.meta.get("frontier_url") or ""))
         raw_rec = Record(
             text=item.body.decode("utf-8", "replace"),
             source_url=item.url,
@@ -527,11 +594,13 @@ class Orchestrator:
         if not records:
             self._bump("extract_empty")
             self.metrics.stage_reject("collect")
-            self._mark_item_done(item)
+            self._commit_items([done])          # nothing left to lose
             return
         for rec in records:
+            # never the raw provider string: unrecognised means unknown (the
+            # original is kept as evidence in the provider metadata)
             if not rec.license and item.meta.get("license"):
-                rec.license = str(item.meta["license"])[:200]
+                rec.license = normalize_license(str(item.meta["license"]))
             if not rec.title and item.meta.get("title"):
                 rec.title = str(item.meta["title"])[:500]
             self._extracted_writer.write_record(rec)
@@ -542,29 +611,25 @@ class Orchestrator:
         # extracted-record expansion is a documented transformation
         self.metrics.stage_accept("collect", records=1)
         if len(records) > 1:
-            note = self.metrics.stage("collect").notes
-            if "extract_expansion" not in note:
-                note.append(
-                    "extract_expansion: 1 item -> N extracted records "
-                    "(counted via extracted_records metric)")
-        self._mark_item_done(item)
+            self.metrics.note_once(
+                "collect", "extract_expansion: 1 item -> N extracted records "
+                "(counted via extracted_records metric)")
 
         self._clean_batch.extend(records)
+        self._pending_items.append(done)
+        self._pending_urls.add(item.url)
         if len(self._clean_batch) >= self.cfg.collect.batch_size:
             await self._flush_clean_batch()
 
-    def _mark_item_done(self, item: RawItem) -> None:
-        """Record that this URL has been fully converted to records.
+    def _commit_items(self, items: list[tuple[str, str]]) -> None:
+        """Mark (url, frontier_url) pairs as fully processed.
 
         * ``processed``  - orchestrator-level idempotency (API + web items)
-        * ``frontier_url`` completion - deferred crawl handshake so a crash
-          between fetch and consume re-queues the URL on resume
+        * ``frontier_url`` completion - deferred crawl handshake, so a URL
+          fetched but not yet committed is re-queued on resume
         """
-        frontier_url = str(item.meta.get("frontier_url") or "")
-        if frontier_url:
-            with contextlib.suppress(Exception):
-                self.state.frontier_complete(frontier_url)
-        self.state.mark_processed(item.url)
+        self.state.commit_items([url for url, _ in items],
+                                [f for _, f in items if f])
 
     async def _flush_clean_batch(self, force: bool = False) -> None:
         shutting_down = (force or self.signal_stop.is_set()
@@ -575,30 +640,63 @@ class Orchestrator:
                 and not shutting_down:
             return
         batch, self._clean_batch = self._clean_batch, []
+        items, self._pending_items = self._pending_items, []
+        try:
+            await self._clean_and_store(batch)
+            # order matters: records on disk, then the dedup entries that
+            # describe them, then "done".  A crash before the last step only
+            # means these items are processed again.
+            self._cleaned_writer.sync()
+            self._rejected_writer.sync()
+            self._pipeline.index.commit()
+            self._commit_items(items)
+        except BaseException:
+            self._pipeline.index.rollback()
+            raise
+        finally:
+            self._pending_urls.difference_update(url for url, _ in items)
+
+    async def _clean_and_store(self, batch: list[Record]) -> None:
         result = await asyncio.to_thread(self._pipeline.process, batch)
-        self.metrics.stage_in("clean", records=len(batch))
-        for rec in result.kept:
+        # CleanPipeline.process committed the buffered dedup writes; a second
+        # commit here is a cheap no-op that guards batches flushed by any
+        # other caller.
+        self._pipeline.index.commit()
+        self._write_clean_result(result, n_in=len(batch))
+
+    def _write_clean_result(self, result: CleanResult, n_in: int) -> None:
+        """Stage-writer + metrics side of a finished cleaning batch.
+
+        ``n_in`` is the number of parent records consumed for this batch
+        (1 parent -> N typed children is a documented transformation, so the
+        ledger counts accepted parents, not emitted children).
+        """
+        batch = result.kept  # kept children of this batch
+        self.metrics.stage_in("clean", records=n_in)
+        for rec in batch:
             text_bytes = len(rec.text.encode("utf-8"))
-            self._cleaned_writer.write_record(rec)
+            written = self._cleaned_writer.write_record(rec)
+            if rec.license or not self.policy.require_known_license:
+                self._bump("exportable_bytes", written)
             self.progress.add_bytes("cleaned_bytes", text_bytes)
             self._bump("cleaned_records")
             self._bump("cleaned_bytes", text_bytes)
         # accepted counts *consumed parent records* (the documented
         # transformation: 1 parent -> N typed children) so the ledger
         # invariant in == accepted + rejected + quarantined holds exactly
+        kept = result.stats.get("kept", len(batch))
         self.metrics.stage_accept(
-            "clean", records=result.stats.get("kept", len(result.kept)),
-            bytes_=sum(len(r.text.encode("utf-8")) for r in result.kept))
+            "clean", records=kept,
+            bytes_=sum(len(r.text.encode("utf-8")) for r in batch))
         if any(k.startswith("typed:") for k in result.stats):
             n_children = sum(v for k, v in result.stats.items()
                              if k.startswith("typed:"))
             self.metrics.bump("structured_children", n_children)
-            if "children_expansion" not in self.metrics.stage(
-                    "clean").notes:
-                self.metrics.stage("clean").notes.append(
-                    "children_expansion: 1 parent -> N typed children")
+            self.metrics.note_once(
+                "clean", "children_expansion: 1 parent -> N typed children")
         self._verifier.index_facts(result.kept)
-        for rec, _reasons in result.rejected:
+        for rec in [r for r, _reasons in result.rejected] + result.dropped:
+
             rec.text = rec.text[:2000]   # bounded reject log (disk safety)
             self._rejected_writer.write_record(rec)
         self.metrics.stage_reject("clean", records=len(result.rejected))
@@ -623,8 +721,11 @@ class Orchestrator:
     async def _verify_phase(self) -> None:
         self.state.set_phase("verifying")
         verified_d = stage_dir(self.workdir, Stage.VERIFIED)
+        done: set[str] = set()
         if verified_d.exists():
-            shutil.rmtree(verified_d, ignore_errors=True)
+            done = await asyncio.to_thread(self._kept_verified_ids)
+            if not done:
+                shutil.rmtree(verified_d, ignore_errors=True)
         self._verified_writer = StageWriter(verified_d, self.cfg.shard_bytes)
         if self._verifier is None:
             self._verifier = Verifier(self.cfg.quality,
@@ -650,7 +751,12 @@ class Orchestrator:
         def _run_verify() -> int:
             count = 0
             batch: list[Record] = []
+            # a batch replayed after a crash is in the cleaned stage twice
+            seen_ids: set[str] = set(done)
             for rec in iter_stage_records(self.workdir, Stage.CLEANED):
+                if rec.id in seen_ids:
+                    continue
+                seen_ids.add(rec.id)
                 batch.append(rec)
                 if len(batch) >= self.cfg.collect.batch_size:
                     count += self._verify_write_batch(batch, verifier)
@@ -663,11 +769,24 @@ class Orchestrator:
         self._verified_writer.close()
         log.info("verification finished: %d records", count)
 
+    def _kept_verified_ids(self) -> set[str]:
+        """Ids of verified records to keep, empty to re-verify everything.
+
+        After retention removed the cleaned stage (or part of it), the
+        verified records are the only copy of the earlier work: keep them and
+        verify just the newly cleaned ones.
+        """
+        verified = {r.id for r in iter_stage_records(
+            self.workdir, Stage.VERIFIED, include_text=False)}
+        cleaned = {r.id for r in iter_stage_records(
+            self.workdir, Stage.CLEANED, include_text=False)}
+        return verified if verified - cleaned else set()
+
     @staticmethod
     def _corroboration_empty(verifier: Verifier) -> bool:
         try:
             row = verifier._conn.execute(
-                "SELECT COUNT(*) FROM corroboration").fetchone()
+                "SELECT COUNT(*) FROM facts").fetchone()
             return not row or row[0] == 0
         except Exception:  # noqa: BLE001
             return True
@@ -689,136 +808,79 @@ class Orchestrator:
 
     # ------------------------------------------------------- export phase
     async def _export_phase(self) -> dict[str, Any]:
+        """Write the final dataset.
+
+        Everything is built in a staging directory and swapped into place
+        only when complete, so a crash never leaves a partial export and never
+        destroys the previous one.
+        """
         self.state.set_phase(Phase.EXPORTING)
         assert self.plan is not None
         cfg = self.cfg
         export_root = self.workdir / "export"
-        if export_root.exists():
-            shutil.rmtree(export_root, ignore_errors=True)
         out_dir = export_root / self.plan.dataset_name
-        out_dir.mkdir(parents=True, exist_ok=True)
+        staging_root = self.workdir / ".export-staging"
+        shutil.rmtree(staging_root, ignore_errors=True)
+        staging = staging_root / self.plan.dataset_name
+        staging.mkdir(parents=True, exist_ok=True)
 
         formats = list(self.plan.export_formats)
-        writers = [make_writer(f, out_dir, "data", cfg.shard_bytes)
-                   for f in formats]
+        adapter = cfg.export.adapter_format
+        writers = [make_writer(f, staging, "data", cfg.shard_bytes,
+                               adapter=adapter) for f in formats]
+        hf_splits = (SplitWriter(staging / "hf" / "data")
+                     if cfg.export.hf_compatible else None)
 
         policy = self.policy
         include_unverified = cfg.export.include_unverified
         include_uncertain = cfg.export.include_uncertain
-        export_stage = (Stage.CLEANED if include_unverified
-                        else Stage.VERIFIED)
+        export_stage = Stage.VERIFIED
         if not stage_dir(self.workdir, export_stage).exists():
             export_stage = Stage.CLEANED
 
-        providers: dict[str, int] = {}
-        licenses: dict[str, int] = {}
-        record_types: dict[str, int] = {}
-        n_exported = 0
-        n_quarantined = 0
-        quarantine_reasons: dict[str, int] = {}
-        seen_final_keys: set[str] = set()
-        # ---- hard export byte budget (v0.4): target_size means FINAL
-        # exported bytes.  A record is written only when it fits; the first
-        # record that does not fit stops the export (counted honestly).
-        # allow_overshoot restores the old unbounded behavior explicitly.
+        def _admit(rec: Record) -> list[str]:
+            # legacy escape hatches (back-compat)
+            if rec.verdict == "INVALID" and not include_unverified:
+                return ["verdict_invalid"]
+            if rec.verdict == "UNCERTAIN" and not include_uncertain:
+                return ["verdict_uncertain"]
+            # policy gate (single acceptance authority)
+            return admission_check(rec, policy)[1]
+
+        # ---- hard export byte budget (v0.4): target_size means FINAL bytes
+        # of the primary format.  allow_overshoot exports everything.
         export_budget = max(1, int(self.plan.target_bytes))
-        allow_overshoot = bool(getattr(cfg.export, "allow_overshoot", False))
-        exported_bytes = 0
-        budget_skipped = 0
-        budget_exhausted = False
-        self._export_budget_exhausted = False
-        self._export_budget_skipped = 0
+        budget = None if cfg.export.allow_overshoot else export_budget
 
-        from ..export.writers import _public_fields
-        primary_writer = writers[0]
-
-        def _record_size(r: Record) -> int:
-            """Exact serialized size in the PRIMARY format (byte budget)."""
-            line = json.dumps(_public_fields(r), ensure_ascii=False,
-                              separators=(",", ":")) + "\n"
-            return len(line.encode("utf-8"))
-
-        def _do_export() -> None:
-            nonlocal n_exported, n_quarantined
-            nonlocal exported_bytes, budget_skipped, budget_exhausted
-            for rec in iter_stage_records(self.workdir, export_stage):
-                if not allow_overshoot and \
-                        exported_bytes >= export_budget:
-                    budget_exhausted = True
-                    self._export_budget_exhausted = True
-                    self._export_budget_skipped = budget_skipped
-                    break
-                self.metrics.stage_in("export")
-                # legacy escape hatches (back-compat)
-                if rec.verdict == "INVALID" and not include_unverified:
-                    n_quarantined += 1
-                    _q("verdict_invalid")
-                    self.metrics.stage_quarantine("export")
-                    continue
-                if rec.verdict == "UNCERTAIN" and not include_uncertain:
-                    n_quarantined += 1
-                    _q("verdict_uncertain")
-                    self.metrics.stage_quarantine("export")
-                    continue
-                # policy gate (single acceptance authority)
-                ok, reasons = admission_check(rec, policy)
-                if not ok:
-                    n_quarantined += 1
-                    for r in reasons:
-                        _q(r)
-                    self.metrics.stage_quarantine("export")
-                    continue
-                # final exact-duplicate pass on canonical content
-                fkey = exact_key(rec.text or json.dumps(rec.fields,
-                                                        sort_keys=True))
-                if fkey in seen_final_keys:
-                    n_quarantined += 1
-                    _q("duplicate_final_pass")
-                    self.metrics.stage_quarantine("export")
-                    continue
-                seen_final_keys.add(fkey)
-                rec_size = _record_size(rec)
-                if not allow_overshoot and \
-                        exported_bytes + rec_size > export_budget:
-                    budget_skipped += 1
-                    n_quarantined += 1
-                    _q("export_budget_exceeded")
-                    self.metrics.stage_quarantine("export")
-                    budget_exhausted = True
-                    self._export_budget_exhausted = True
-                    self._export_budget_skipped = budget_skipped
-                    continue
-                # primary format first; its exact serialized size feeds
-                # the byte accounting, then the mirror formats follow
-                exported_bytes += primary_writer.write(rec)
-                for w in writers[1:]:
-                    w.write(rec)
-                n_exported += 1
-                self.metrics.stage_accept("export")
-                pkey = rec.source_provider or "unknown"
-                providers[pkey] = providers.get(pkey, 0) + 1
-                lic = rec.license.strip() or "unknown"
-                licenses[lic] = licenses.get(lic, 0) + 1
-                rt = rec.record_type or "document"
-                record_types[rt] = record_types.get(rt, 0) + 1
-
-        def _q(reason: str) -> None:
-            # one quarantine per *record* is counted by the caller via
-            # metrics.stage_quarantine below; reasons are tracked separately
-            self.metrics.bump(f"quarantine:{reason}")
-            quarantine_reasons[reason] = quarantine_reasons.get(reason, 0) + 1
-
-        await asyncio.to_thread(_do_export)
+        outcome = await asyncio.to_thread(
+            export_dataset,
+            lambda: iter_stage_records(self.workdir, export_stage), writers,
+            admit=_admit, budget=budget, adapter=adapter,
+            split_ratios=cfg.export.split_ratios,
+            split_seed=cfg.export.split_seed, split_writer=hf_splits)
         export_files: dict[str, list] = {}
         for fmt, w in zip(formats, writers):
             export_files[fmt] = await asyncio.to_thread(w.close)
+        if hf_splits is not None:
+            hf_splits.close()
+
+        n_exported = outcome.exported
+        quarantine_reasons = {reason: entry["count"] for reason, entry
+                              in outcome.reasons.to_dict().items()}
+        self.metrics.stage_in("export", records=outcome.considered)
+        self.metrics.stage_accept("export", records=n_exported)
+        self.metrics.stage_quarantine("export", records=outcome.quarantined)
+        for reason, count in quarantine_reasons.items():
+            self.metrics.bump(f"quarantine:{reason}", count)
+        self._export_budget_skipped = outcome.budget_skipped
+        self._export_budget_exhausted = outcome.budget_skipped > 0
 
         verification_summary: dict[str, Any] = {}
         if self._verifier is not None:
             verification_summary = self._verifier.summary.to_dict()
 
-        counters = {**self.state.counters(), **self.counters_local}
-        cleaning_stats = {(k[6:] if k.startswith("clean_") else k): v
+        counters = self._counters()
+        cleaning_stats = {(k.removeprefix("clean_")): v
                           for k, v in counters.items()
                           if k.startswith("clean_")}
         cleaning_stats["rejected_records"] = counters.get(
@@ -835,38 +897,38 @@ class Orchestrator:
         exported_bytes = sum(f.get("bytes", 0)
                              for files in export_files.values()
                              for f in files)
+        tolerance = cfg.export.target_tolerance
+        reached = target_reached(primary_bytes, self.plan.target_bytes,
+                                 tolerance)
 
         # ---- authoritative reconciliation against the real files
-        primary_files = [f["path"] for f in export_files.get(primary_fmt, [])]
-        if primary_files:
-            recon_dir = Path(primary_files[0]).parent
-            reconciliation = await asyncio.to_thread(
-                self.metrics.reconcile_export, recon_dir, n_exported)
-        else:
-            self.metrics.reconcile = {"recounted_records": 0,
-                                      "ledger_records": n_exported,
-                                      "matches": n_exported == 0,
-                                      "malformed_lines": 0,
-                                      "files_scanned": 0}
-            reconciliation = self.metrics.reconcile
+        reconciliation = await asyncio.to_thread(
+            self.metrics.reconcile_export, staging, n_exported)
+        if "jsonl" not in formats:
+            reconciliation = {"ledger_records": n_exported, "matches": None,
+                              "note": "not recounted: no jsonl output"}
+            self.metrics.reconcile = reconciliation
         self.metrics.invariant_violations = self.metrics.check_invariants()
-        metrics_path = out_dir / "metrics.json"
-        await asyncio.to_thread(self.metrics.write_json, metrics_path)
+        await asyncio.to_thread(self.metrics.write_json,
+                                staging / "metrics.json")
 
+        distributions = outcome.distributions()
         manifest = build_manifest(
             dataset_name=self.plan.dataset_name,
             topic=self.plan.topic_label or self.plan.topic,
             dataset_type=self.plan.dataset_type,
             target_size=self.plan.target_size,
+            target_tolerance=tolerance,
             stage_stats=stage_stats_data,
             record_counts={"exported": n_exported,
-                           "quarantined": n_quarantined,
-                           "by_type": record_types},
+                           "quarantined": outcome.quarantined,
+                           "by_type": dict(outcome.record_types)},
             verification=verification_summary,
             cleaning_stats=cleaning_stats,
-            sources=providers,
+            sources=dict(outcome.providers),
             export_files=export_files,
-            licenses=licenses,
+            licenses=dict(outcome.licenses),
+            splits=dict(outcome.splits),
             extra={
                 "run_id": self.run_id,
                 "engine_version": self.engine_version,
@@ -883,10 +945,16 @@ class Orchestrator:
                 "region": self.plan.region,
                 "languages": self.plan.languages,
                 "provider_results": dict(self._provider_results),
+                "provider_report": provider_report(self._provider_results,
+                                                   outcome.providers),
                 "counters": counters,
                 "errors": self.errors[:50],
-                "target_reached": budget_exhausted
-                or primary_bytes >= self.plan.target_bytes,
+                "target_reached": reached,
+                "target_tolerance": tolerance,
+                "license_policy": ("include_unknown"
+                                   if cfg.export.include_unknown_license
+                                   else "known_licenses_only"),
+                "distributions": distributions,
                 "resources": self.monitor.snapshot(),
                 "hardware": getattr(self, "hardware_profile",
                                     {}).to_dict() if getattr(
@@ -896,14 +964,40 @@ class Orchestrator:
                 "reconciliation": reconciliation,
                 "quarantine_reasons": quarantine_reasons,
                 "cache": self.cache.stats(),
-                "coverage": self._coverage_report(record_types, providers),
-                "shortfall": self._shortfall_report(primary_bytes),
+                "coverage": self._coverage_report(
+                    dict(outcome.record_types), dict(outcome.providers)),
+                "shortfall": self._shortfall_report(primary_bytes,
+                                                    quarantine_reasons),
                 "budget_exhausted": self._export_budget_exhausted,
                 "export_budget_bytes": export_budget,
-                "budget_skipped_records": self._export_budget_skipped,
+                "budget_skipped_records": outcome.budget_skipped,
             },
         )
-        write_manifest(manifest, out_dir)
+        report_data = await asyncio.to_thread(
+            self._quarantine_report, outcome, cleaning_stats)
+        (staging / "quarantine_report.json").write_text(
+            json.dumps(report_data, ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        write_attributions(staging / "ATTRIBUTIONS.tsv", outcome.attributions)
+        if hf_splits is not None:
+            write_hf_layout(staging / "hf",
+                            {**manifest, "languages": {
+                                k: v for k, v in outcome.languages.items()
+                                if k != "unknown"}},
+                            hf_splits, outcome.attributions, adapter)
+
+        # ---- finalize: point the manifest at the final paths, then swap
+        def _final(path: str) -> str:
+            return str(export_root / Path(path).relative_to(staging_root))
+
+        for files in manifest["files"].values():
+            for entry in files:
+                entry["path"] = _final(entry["path"])
+        manifest["file_checksums_sha256"] = {
+            _final(path): digest
+            for path, digest in manifest["file_checksums_sha256"].items()}
+        write_manifest(manifest, staging)
+        self._publish_export(staging_root, export_root)
 
         # ---- complete effective config sidecar (reproducibility)
         try:
@@ -924,42 +1018,74 @@ class Orchestrator:
             self.state.log_event("WARN",
                                  f"effective config not saved: {exc}")
 
-
-        if cfg.export.hf_compatible:
-            data_files = {
-                fmt: [f["path"] for f in files
-                      for f in [f] if Path(f["path"]).suffix in (
-                          ".jsonl", ".json", ".parquet")]
-                for fmt, files in export_files.items()
-            }
-            write_hf_layout(out_dir / "hf", manifest, data_files)
-
         report = {
             "dataset_name": self.plan.dataset_name,
             "export_dir": str(out_dir),
             "records_exported": n_exported,
-            "records_quarantined": n_quarantined,
+            "records_quarantined": outcome.quarantined,
             "export_budget_bytes": export_budget,
-            "budget_exhausted": budget_exhausted,
-            "budget_skipped_records": budget_skipped,
+            "budget_exhausted": self._export_budget_exhausted,
+            "budget_skipped_records": outcome.budget_skipped,
             "exported_bytes": primary_bytes,
             "exported_human": human_size(primary_bytes),
             "exported_bytes_all_formats": exported_bytes,
             "primary_format": primary_fmt,
             "target_size": self.plan.target_size,
-            "target_reached": budget_exhausted
-            or primary_bytes >= self.plan.target_bytes,
+            "target_reached": reached,
+            "splits": dict(outcome.splits),
             "quality_profile": policy.name,
             "reconciled": reconciliation.get("matches", False),
             "manifest": str(out_dir / "manifest.json"),
         }
+        excluded = quarantine_reasons.get("license_unknown", 0)
+        if excluded:
+            report["license_note"] = (
+                f"{excluded} records with unknown or unrecognised licenses "
+                "were quarantined; --include-unknown-license keeps them for "
+                "internal use (marked redistributable=false)")
+            log.warning("%s", report["license_note"])
         log.info("export complete: %d records, %s (target %s, reached=%s, "
                  "quarantined=%d, reconciled=%s)",
                  n_exported, report["exported_human"],
-                 self.plan.target_size, report["target_reached"],
-                 n_quarantined, report["reconciled"])
+                 self.plan.target_size, reached,
+                 outcome.quarantined, report["reconciled"])
         await asyncio.to_thread(self._apply_retention)
         return report
+
+    def _publish_export(self, staging_root: Path, export_root: Path) -> None:
+        """Atomically replace the previous export with the finished one."""
+        previous = self.workdir / ".export-previous"
+        shutil.rmtree(previous, ignore_errors=True)
+        if export_root.exists():
+            os.replace(export_root, previous)
+        os.replace(staging_root, export_root)
+        shutil.rmtree(previous, ignore_errors=True)
+
+    def _quarantine_report(self, outcome: ExportOutcome,
+                           cleaning_stats: dict[str, int]) -> dict[str, Any]:
+        """Reasons and samples for everything that did not reach the export."""
+        samples = ReasonReport()
+        seen: set[str] = set()
+        for rec in iter_stage_records(self.workdir, "rejected"):
+            if rec.id not in seen:      # replayed after a crash
+                seen.add(rec.id)
+                for reason in (rec.checks.get("reject_reasons")
+                               or rec.verdict_reasons):
+                    samples.add(reason, rec)
+        cleaning = samples.to_dict()
+        # counts come from the persisted counters: they survive resumes and
+        # retention, which the reject log does not
+        for key, count in cleaning_stats.items():
+            if key.startswith("reject:"):
+                cleaning.setdefault(key[7:], {"samples": []})["count"] = count
+        return {
+            "export": outcome.reasons.to_dict(),
+            "cleaning": cleaning,
+            "dropped_sections": {
+                key.split(":", 1)[1]: count
+                for key, count in cleaning_stats.items()
+                if key.startswith("section_dropped:")},
+        }
 
     def _coverage_report(self, record_types: dict[str, int],
                          providers: dict[str, int]) -> dict[str, Any]:
@@ -1025,21 +1151,21 @@ class Orchestrator:
             pass
         return counts
 
-    def _shortfall_report(self, achieved_bytes: int) -> dict[str, Any]:
+    def _shortfall_report(self, achieved_bytes: int,
+                          quarantine: dict[str, int] | None = None
+                          ) -> dict[str, Any]:
         """Honest accounting when the target was not reached."""
         target = self.plan.target_bytes
-        if achieved_bytes >= target:
-            return {"target_met": True}
-        if self._export_budget_exhausted:
-            # the hard export cap was the binding constraint: the requested
-            # size was delivered (within one record); nothing was shorted
-            return {"target_met": True,
-                    "note": "export stopped at the configured byte budget",
-                    "exported_bytes": achieved_bytes,
-                    "budget_bytes": target,
+        tolerance = self.cfg.export.target_tolerance
+        if target_reached(achieved_bytes, target, tolerance):
+            return {"target_met": True, "tolerance": tolerance,
                     "skipped_records": self._export_budget_skipped}
         gap = target - achieved_bytes
         reasons: list[str] = []
+        if self._export_budget_skipped:
+            reasons.append("records_larger_than_remaining_budget")
+        if (quarantine or {}).get("license_unknown"):
+            reasons.append("unknown_licenses_excluded")
         if any(v.startswith("error") for v in self._provider_results.values()):
             reasons.append("provider_errors")
         if any(v == "stopped_by_budget" for v in self._provider_results.values()):
@@ -1061,6 +1187,11 @@ class Orchestrator:
                                            "add more providers",
             "network_or_api_limits": "configure API tokens (GITHUB_TOKEN) "
                                      "or lower per_host_rps pressure",
+            "records_larger_than_remaining_budget":
+                "raise the target size or lower quality.chunk_max_chars",
+            "unknown_licenses_excluded":
+                "add providers with licensed sources, or set "
+                "export.include_unknown_license for internal use",
             "source_exhaustion_for_topic": "add providers, widen the topic, "
                                            "or reduce the target size",
         }

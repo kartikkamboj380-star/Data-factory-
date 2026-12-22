@@ -7,9 +7,11 @@ memory footprint is O(records currently in flight), never O(dataset).
 from __future__ import annotations
 
 import hashlib
+import random
 import re
+from collections.abc import Collection
 
-_WORD_RE = re.compile(r"[a-z0-9+#]+", re.I)
+_WORD_RE = re.compile(r"[a-z0-9+#]+", re.IGNORECASE)
 
 
 def normalize_for_dedup(text: str) -> str:
@@ -28,90 +30,132 @@ def tokens(text: str) -> set[str]:
     return set(_WORD_RE.findall(text.lower()))
 
 
-def jaccard(a: set[str], b: set[str]) -> float:
+def jaccard(a: set, b: Collection, threshold: float | None = None) -> float:
+    """``b`` may be any collection of distinct items (e.g. a stored array).
+
+    With ``threshold``, pairs whose size ratio already proves a lower
+    Jaccard bound below it short-circuit to 0.0 without the intersection:
+    ``|A&B| <= min(|A|,|B|)`` and ``|AuB| >= max(|A|,|B|)``, so
+    ``J < min/max`` whenever the sizes are too far apart.  Exactness is
+    preserved -- a skipped pair can never reach the threshold.
+    """
     if not a or not b:
         return 0.0
-    inter = len(a & b)
-    return inter / (len(a) + len(b) - inter)
+    la, lb = len(a), len(b)
+    if threshold is not None and (la < lb and la < threshold * lb
+                                  or lb < la and lb < threshold * la):
+        return 0.0
+    inter = len(a.intersection(b))
+    return inter / (la + lb - inter)
+
+
+_EMPTY = 1 << 32          # above every 32-bit hash value
 
 
 class MinHasher:
-    """MinHash over word-token sets with banded LSH lookup.
+    """MinHash signatures over word tokens with banded LSH lookup.
 
-    * num_perm signature slots, grouped into `bands` bands
-    * band signatures stored in sqlite; on a hit we verify with the true
-      Jaccard estimate (matching permutation ratio) before declaring a dup
+    One-permutation hashing with "optimal densification" (Shrivastava, ICML
+    2017): one hash per token picks a bin and a value, each bin keeps its
+    minimum, and an empty bin borrows from the first non-empty bin of a fixed
+    pseudo-random order.  It estimates similarity like ``num_perm``
+    independent permutations at about a tenth of the cost.
+
+    * signature slots are grouped into ``bands`` bands
+    * band signatures are stored in sqlite, a bucket keeping every record;
+      candidates sharing the most bands are confirmed with the *exact*
+      Jaccard similarity of the token sets, so estimation noise can never
+      delete a record
     """
 
-    _MASK = (1 << 64) - 1
+    # bounds the per-token cache (~200 bytes per entry, ~20 MB when full)
+    _CACHE_CAP = 100_000
 
-    def __init__(self, num_perm: int = 64, bands: int = 16):
+    def __init__(self, num_perm: int = 128, bands: int = 16):
         if num_perm % bands != 0:
             raise ValueError("num_perm must be divisible by bands")
         self.num_perm = num_perm
         self.bands = bands
         self.rows = num_perm // bands
-        # deterministic per-instance coefficients (seeded by constants so a
-        # resumed run reproduces identical signatures)
-        self._a: list[int] = []
-        self._b: list[int] = []
-        for i in range(num_perm):
-            self._a.append((0x9E3779B97F4A7C15 * (i + 1)) & self._MASK)
-            self._b.append((0xC2B2AE3D27D4EB4F * (i + 1)) & self._MASK)
+        # fixed seed: a resumed run reproduces identical signatures
+        rng = random.Random(0x5EED)
+        self._probes = [rng.sample(range(num_perm), num_perm)
+                        for _ in range(num_perm)]
+        self._cache: dict[str, tuple[int, int]] = {}
+
+    def _token_entry(self, token: str) -> tuple[int, int]:
+        """(32-bit token hash, bin) from independent halves of one digest."""
+        entry = self._cache.get(token)
+        if entry is None:
+            digest = hashlib.md5(token.encode()).digest()
+            entry = (int.from_bytes(digest[:4], "big"),
+                     int.from_bytes(digest[4:8], "big") % self.num_perm)
+            if len(self._cache) < self._CACHE_CAP:
+                self._cache[token] = entry
+        return entry
+
+    def sketch(self, text: str) -> tuple[list[int], set[int]]:
+        """(MinHash signature, token-hash set) of ``text``."""
+        words = tokens(text)
+        if not words:
+            return [0] * self.num_perm, set()
+        sig = [_EMPTY] * self.num_perm
+        hashes = set()
+        cached = self._cache.get      # vocabulary repeats across records
+        for word in words:
+            value, slot = cached(word) or self._token_entry(word)
+            hashes.add(value)
+            if value < sig[slot]:    # noqa: PLR1730 - hot loop
+                sig[slot] = value
+        if _EMPTY in sig:
+            sig = self._densify(sig)
+        return sig, hashes
+
+    def _densify(self, sig: list[int]) -> list[int]:
+        filled = list(sig)
+        for i, value in enumerate(sig):
+            if value == _EMPTY:
+                filled[i] = next(sig[j] for j in self._probes[i]
+                                 if sig[j] != _EMPTY)
+        return filled
 
     def signature(self, text: str) -> list[int]:
-        hs = tokens(text)
-        if not hs:
-            return [0] * self.num_perm
-        # hash each token once
-        md5 = hashlib.md5
-        token_hashes = [
-            int(md5(t.encode()).hexdigest()[:16], 16)
-            for t in hs
-        ]
-        mask = self._MASK
-        # v0.4 speed: one fused pass per permutation with zip + min over a
-        # precomputed affine map; measured ~3x faster than the per-index
-        # genexpr on the 400-doc benchmark corpus (identical output: same
-        # multipliers, same min-order semantics)
-        pairs = list(zip(self._a, self._b))
-        sig = [
-            min((a * th + b) & mask for th in token_hashes)
-            for a, b in pairs
-        ]
-        return sig
+        return self.sketch(text)[0]
 
     def bands_of(self, sig: list[int]) -> list[str]:
-        out = []
-        for b in range(self.bands):
-            chunk = sig[b * self.rows:(b + 1) * self.rows]
-            out.append(hashlib.sha256(
-                ",".join(map(str, chunk)).encode()).hexdigest()[:32])
-        return out
+        return [
+            hashlib.md5(repr(sig[i:i + self.rows]).encode()).hexdigest()
+            for i in range(0, self.num_perm, self.rows)
+        ]
 
-    @staticmethod
-    def similarity(sig_a: list[int], sig_b: list[int]) -> float:
-        if not sig_a or len(sig_a) != len(sig_b):
-            return 0.0
-        return sum(1 for x, y in zip(sig_a, sig_b) if x == y) / len(sig_a)
+    def similarity(self, a: list[int], b: list[int]) -> float:
+        matches = sum(1 for x, y in zip(a, b) if x == y)
+        return matches / self.num_perm
 
     def find_near_dup(self, index, text: str, record_id: str,
-                      threshold: float = 0.85) -> str | None:
-        """Return the id of a near-duplicate already in the index, else None."""
-        sig = self.signature(text)
+                      threshold: float = 0.85, kind: str = "") -> str | None:
+        """Return the id of a near-duplicate already in the index, else None.
+
+        ``kind`` selects the index namespace (see ``DedupIndex``); a record
+        that is not a duplicate is added to it.
+        """
+        sig, toks = self.sketch(text)
+        if not toks:
+            return None             # nothing to compare (exact dedup applies)
         bands = self.bands_of(sig)
-        hit = index.lookup_bands(bands)
-        if hit and hit != record_id:
-            stored = index.get_signature(hit)
-            if stored is not None and self.similarity(sig, stored) >= threshold:
+        for hit in index.lookup_bands(bands, kind):
+            # its own entry (a record replayed after a crash) is not a dup
+            if hit == record_id:
+                continue
+            other = index.get_tokens(hit)
+            if other and jaccard(toks, other, threshold) >= threshold:
                 return hit
             # band collision without true similarity -> not a duplicate
-        index.add_bands(bands, record_id)
-        index.set_signature(record_id, sig)
+        index.add_bands(bands, record_id, kind)
+        index.set_tokens(record_id, toks)
         return None
 
 
-# ------------------------------------------------ task-content dedup keys
 def _norm_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text.lower()).strip()
 

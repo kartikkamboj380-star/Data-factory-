@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import ast
 import builtins
+import doctest
 import logging
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,10 +35,12 @@ log = logging.getLogger("datafactory.codeverify")
 
 # languages we can syntax-check out of the box
 PARSEABLE = {"python"}
+# syntax newer than the interpreter doing the check is reported as an error
+_CHECKER = f"Python {sys.version_info[0]}.{sys.version_info[1]}"
 
 _LANG_HINTS: list[tuple[str, re.Pattern[str]]] = [
     ("python", re.compile(r"^\s*(def |class |import |from \S+ import |print\()",
-                          re.M)),
+                          re.MULTILINE)),
     ("javascript", re.compile(r"\b(const|let|var|function|console\.log)\b")),
     ("typescript", re.compile(r"\b(interface |type \w+ =|: (string|number|"
                               r"boolean)\b|<T>)")),
@@ -51,8 +55,8 @@ _LANG_HINTS: list[tuple[str, re.Pattern[str]]] = [
     ("ruby", re.compile(r"\b(def \w+|puts |require ')")),
     ("php", re.compile(r"<\?php|\$\w+\s*=|\becho\b")),
     ("shell", re.compile(r"^#!\s*/bin/(ba)?sh|\becho\b |\bfi\b|\bdone\b")),
-    ("sql", re.compile(r"\b(SELECT|INSERT INTO|CREATE TABLE|UPDATE)\b", re.I)),
-    ("html", re.compile(r"</?(html|div|p|span|body)\b", re.I)),
+    ("sql", re.compile(r"\b(SELECT|INSERT INTO|CREATE TABLE|UPDATE)\b", re.IGNORECASE)),
+    ("html", re.compile(r"</?(html|div|p|span|body)\b", re.IGNORECASE)),
     ("css", re.compile(r"[.#\w-]+\s*\{[^}]*:[^}]*;")),
 ]
 
@@ -95,6 +99,21 @@ _BUILTINS = set(dir(builtins)) | {"__name__", "__file__", "__doc__",
                                   "__builtins__", "_", "__"}
 
 
+_PROMPT_RE = re.compile(r"^[ \t]*>>>(?: |$)", re.MULTILINE)
+
+
+def python_sources(code: str) -> list[str]:
+    """The source to check: ``code`` itself or, for an interpreter session,
+    any leading source and each statement typed at a ``>>>`` prompt (output
+    lines are not code).  Raises ValueError for a malformed session."""
+    m = _PROMPT_RE.search(code)
+    if not m:
+        return [textwrap.dedent(code)]
+    head = textwrap.dedent(code[:m.start()])
+    examples = doctest.DocTestParser().get_examples(code[m.start():])
+    return ([head] if head.strip() else []) + [e.source for e in examples]
+
+
 def check_python_syntax(code: str) -> CodeCheckResult:
     """Parse Python source.  Returns FAIL with the SyntaxError message."""
     res = CodeCheckResult(language="python")
@@ -103,11 +122,16 @@ def check_python_syntax(code: str) -> CodeCheckResult:
         res.errors.append("empty_code")
         return res
     try:
-        tree = ast.parse(code)
+        sources = python_sources(code)
+        for source in sources:
+            ast.parse(source)
+        tree = ast.parse("\n".join(sources))
     except (SyntaxError, ValueError) as exc:
         res.status = "FAIL"
         line = f" (line {exc.lineno})" if getattr(exc, "lineno", None) else ""
-        res.errors.append(f"syntax_error{line}: {exc.msg or exc}")
+        res.errors.append(
+            f"syntax_error{line}: {getattr(exc, 'msg', None) or exc} "
+            f"[{_CHECKER}]")
         return res
     res.status = "PASS"
     undefined = _find_undefined_names(tree)
@@ -130,7 +154,7 @@ def _find_undefined_names(tree: ast.AST) -> set[str]:
     defined: set[str] = set(_BUILTINS)
     loaded: set[str] = set()
 
-    def visit(node: ast.AST, in_func: bool) -> None:  # noqa: ANN001
+    def visit(node: ast.AST, in_func: bool) -> None:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 defined.add((alias.asname or alias.name).split(".")[0])

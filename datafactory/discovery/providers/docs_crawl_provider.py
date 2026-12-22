@@ -12,20 +12,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 from urllib.parse import urlparse
 
 from ...collect.crawler import Crawler, MemoryFrontier, PageEvent
 from ...collect.sitemap import SitemapDiscovery
 from ...config import CrawlConfig
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider)
+from ..base import DiscoveryContext, RawItem, SourceProvider, register_provider
 
 log = logging.getLogger("datafactory.provider.docs")
 
 DOC_PATH_RE = re.compile(
     r"/(docs?|guide|guides|tutorial|tutorials|manual|handbook|reference|"
-    r"api|examples?|learn|curriculum|course|howto|faq|wiki)(/|$)", re.I)
+    r"api|examples?|learn|curriculum|course|howto|faq|wiki)(/|$)", re.IGNORECASE)
 
 
 @register_provider("docs")

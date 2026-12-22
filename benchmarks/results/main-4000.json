@@ -1,0 +1,141 @@
+{
+  "benchmark": "e2e-local",
+  "command": "python benchmarks/bench_e2e.py --engine /tmp/base --docs 4000 --repeats 3 --out /tmp/benchfinal/main-4000.json",
+  "created_at": "2026-12-22T13:24:35Z",
+  "corpus": {
+    "n_docs": 4000,
+    "seed": 20261222,
+    "bytes": 8811647,
+    "sha256": "8fa49f03c1419647d2e31658d2e1b54f5a8316dcadf2fb77fff6d646045a0886",
+    "kinds": {
+      "tutorial": 2050,
+      "prose": 552,
+      "exact_dup": 180,
+      "junk": 298,
+      "spanish": 127,
+      "qa": 606,
+      "near_dup": 187
+    }
+  },
+  "environment": {
+    "engine_sha": "32bf43a9700d1058cb72233e1b7e8b9e10b8ea9b",
+    "engine_dirty": false,
+    "python": "3.11.2",
+    "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+    "cpu_count": 2,
+    "ram_mb": 3939,
+    "disk_free_gb": 18.2,
+    "gpu": "none",
+    "packages": {
+      "beautifulsoup4": "4.15.0",
+      "httpx": "0.29.0",
+      "lxml": "6.2.1",
+      "pyarrow": "27.0.0",
+      "PyYAML": "6.0.5"
+    }
+  },
+  "runs": [
+    {
+      "wall_s": 46.2,
+      "cpu_user_s": 41.917,
+      "cpu_sys_s": 3.629,
+      "peak_rss_mb": 139.5,
+      "exported_records": 4707,
+      "exported_bytes": 17057850,
+      "items_consumed": 4000,
+      "stage_records": {
+        "collect": {
+          "in": 4000,
+          "accepted": 4000
+        },
+        "clean": {
+          "in": 4000,
+          "accepted": 2694
+        },
+        "verify": {
+          "in": 6518,
+          "accepted": 6518
+        },
+        "export": {
+          "in": 6518,
+          "accepted": 4707
+        }
+      },
+      "stage_seconds": {},
+      "reconciled": true
+    },
+    {
+      "wall_s": 44.735,
+      "cpu_user_s": 40.876,
+      "cpu_sys_s": 3.325,
+      "peak_rss_mb": 139.5,
+      "exported_records": 4707,
+      "exported_bytes": 17057850,
+      "items_consumed": 4000,
+      "stage_records": {
+        "collect": {
+          "in": 4000,
+          "accepted": 4000
+        },
+        "clean": {
+          "in": 4000,
+          "accepted": 2694
+        },
+        "verify": {
+          "in": 6518,
+          "accepted": 6518
+        },
+        "export": {
+          "in": 6518,
+          "accepted": 4707
+        }
+      },
+      "stage_seconds": {},
+      "reconciled": true
+    },
+    {
+      "wall_s": 46.592,
+      "cpu_user_s": 42.182,
+      "cpu_sys_s": 3.804,
+      "peak_rss_mb": 139.6,
+      "exported_records": 4707,
+      "exported_bytes": 17057850,
+      "items_consumed": 4000,
+      "stage_records": {
+        "collect": {
+          "in": 4000,
+          "accepted": 4000
+        },
+        "clean": {
+          "in": 4000,
+          "accepted": 2694
+        },
+        "verify": {
+          "in": 6518,
+          "accepted": 6518
+        },
+        "export": {
+          "in": 6518,
+          "accepted": 4707
+        }
+      },
+      "stage_seconds": {},
+      "reconciled": true
+    }
+  ],
+  "summary": {
+    "runs": 3,
+    "wall_s_median": 46.2,
+    "wall_s_min": 44.735,
+    "wall_s_max": 46.592,
+    "wall_s_stdev": 0.979,
+    "input_docs_per_s": 86.6,
+    "input_mb_per_s": 0.191,
+    "exported_records_per_s": 101.9,
+    "exported_records": 4707,
+    "exported_bytes": 17057850,
+    "peak_rss_mb_max": 139.6,
+    "cpu_s_median": 45.546
+  }
+}

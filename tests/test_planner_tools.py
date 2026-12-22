@@ -36,6 +36,18 @@ class TestParseInstruction:
         names2 = [x.name for x in p2.providers]
         assert "github" in names2 and "pypi" not in names2
 
+    @pytest.mark.parametrize("instruction, config, languages", [
+        ("Create a 10 MB Python programming dataset", "", "en"),
+        ("Create a Hindi GK dataset", "", "hi"),
+        ("Create a multilingual Python dataset", "", ""),
+        ("Create a Python dataset", "any", ""),
+        ("Create a Python dataset", "es", "es"),
+        ("Crea un dataset de programación", "", ""),
+    ])
+    def test_natural_language_scope(self, instruction, config, languages):
+        assert build_plan(instruction,
+                          Config(languages=config)).languages == languages
+
     def test_archive_trigger(self):
         p = parse_instruction("Build a 2 GB dataset from Common Crawl about history")
         assert "commoncrawl" in [x.name for x in p.providers]

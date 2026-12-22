@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .language import detect_language
+
 # ----------------------------------------------------------------- generic
 GENERIC_HEADINGS = {
     "contents", "overview", "usage", "installation", "installing",
@@ -27,33 +29,70 @@ GENERIC_HEADINGS = {
     "index", "home", "readme", "about", "requirements", "license",
     "contributing", "changelog", "table of contents", "api", "faq",
     "navigation", "menu", "search", "documentation index", "setup",
+    "pros", "cons", "decision", "definition", "quick start", "quickstart",
+    "example", "example usage", "example usages", "usage example",
+    "usage examples", "basic usage", "basic example", "basic examples",
+    "sample usage", "more examples", "how to use", "demo", "features",
 }
+
+
+# project housekeeping: a heading built only from these words (plus filler)
+# describes the project, not a learnable topic ("Citing and credits",
+# "Developed By", "How to cite")
+_META_HEADING_WORDS = frozenset({
+    "acknowledgement", "acknowledgements", "acknowledgment",
+    "acknowledgments", "author", "authors", "backers", "badges", "badge",
+    "buy", "citation", "citations", "cite", "cited", "citing", "code",
+    "conduct",
+    "contributors", "contributor", "copyright", "credits", "credit",
+    "developed", "donate", "donations", "donation", "funding", "get",
+    "licence", "licensing", "maintained", "maintainers", "maintainer",
+    "order", "references", "reference", "sponsors", "sponsor", "sponsoring",
+    "star", "stargazers", "support", "supported", "thanks", "thank",
+})
+_META_FILLER_WORDS = frozenset({
+    "a", "about", "an", "and", "book", "by", "for", "how", "in", "of", "on",
+    "our", "project",
+    "repo", "repository", "the", "this", "to", "us", "what", "who", "with",
+    "you", "your",
+})
+
+
+def is_generic_heading(heading: str) -> bool:
+    """"Usage:", "🚀 Quick Start" and the like name no topic."""
+    if re.sub(r"^[\W_]+|[\W_]+$", "", heading.lower()) in GENERIC_HEADINGS:
+        return True
+    words = re.findall(r"[a-z0-9]+", heading.lower())
+    return bool(words) and any(w in _META_HEADING_WORDS for w in words) \
+        and all(w in _META_HEADING_WORDS or w in _META_FILLER_WORDS
+                for w in words)
 
 # ------------------------------------------------------- code-language hints
 _SHELL_RE = re.compile(
     r"^\s*(?:sudo\s+|apt(?:-get)?\s|git\s+|cd\s+|chmod\s|chown\s|mkdir\s|"
     r"curl\s|wget\s|export\s+[A-Z_]+=|docker\s|kubectl\s|make\s|npm\s+"
     r"(?:install|run)|yarn\s|brew\s|pip\s+install|source\s|echo\s+\$|"
+    r"(?:python3?|py)\s+(?:-m\s|[\w./-]+\.py\b)|node\s+[\w./-]+\.[cm]?js\b|"
     r"ls\s+-|rm\s+-|mv\s+|cp\s+|grep\s|cat\s+|tar\s|ssh\s|bash\s)",
-    re.M)
+    re.MULTILINE)
 _SHELL_OP_RE = re.compile(r"(?:&&|\|\||\|\s|\$\(|`[^`]+`|2>/dev/null|&>)")
 _SQL_RE = re.compile(
     r"\b(?:SELECT\s.+\sFROM\s|INSERT\s+INTO\s|UPDATE\s+\w+\s+SET\s|"
     r"DELETE\s+FROM\s|CREATE\s+TABLE\s|ALTER\s+TABLE\s|JOIN\s+\w+\s+ON\s)",
-    re.I)
+    re.IGNORECASE)
 _DOCKERFILE_RE = re.compile(
     r"^\s*(?:FROM\s+\w+|RUN\s+|COPY\s+|ADD\s+|WORKDIR\s|ENTRYPOINT\s|CMD\s)",
-    re.M)
+    re.MULTILINE)
 _PYTHON_RE = re.compile(
     r"(?:^\s*def\s+\w+\(|^\s*class\s+\w+|^\s*import\s+\w+|^\s*from\s+\w+\s+"
     r"import\s|print\(|^\s*if\s+__name__\s*==\s*['\"]__main__|self\.)",
-    re.M)
+    re.MULTILINE)
 _JS_RE = re.compile(
     r"(?:^\s*(?:const|let|var)\s+\w+\s*=|function\s+\w+\s*\(|"
     r"=>\s*{|console\.log\(|require\(['\"]|module\.exports)")
 _CLOJURE_RE = re.compile(r"(?:^\s*\(def[nsm]?\s|\(ns\s|\(let\s\[|\(fn\s)")
 _POWERSHELL_RE = re.compile(
-    r"(?:^\s*\$\w+\s*=|Get-\w+|Set-\w+|Invoke-\w+|Write-Host\s)", re.M)
+    r"(?:^\s*\$\w+\s*=|Get-\w+|Set-\w+|Invoke-\w+|Write-Host\s)", re.MULTILINE)
 
 _DANGEROUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("rm_rf_root", re.compile(r"\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f?[a-zA-Z]*\s+)?/"
@@ -99,29 +138,6 @@ _ADVANCED_HINTS = (
     "design pattern", "solid principles", "concurrency", "transactions",
     "index tuning", "query planner", "reflection", "caching strategy")
 
-# ------------------------------------------------------------ prose language
-_SCRIPT_RANGES = (
-    ("zh", re.compile(r"[\u4e00-\u9fff]")),
-    ("ja", re.compile(r"[\u3040-\u30ff]")),
-    ("ko", re.compile(r"[\uac00-\ud7af]")),
-    ("hi", re.compile(r"[\u0900-\u097f]")),
-    ("ar", re.compile(r"[\u0600-\u06ff]")),
-    ("ru", re.compile(r"[\u0400-\u04ff]")),
-    ("bn", re.compile(r"[\u0980-\u09ff]")),
-    ("ur", re.compile(r"[\u0750-\u077f\uFB50-\uFDFF]")),
-    ("he", re.compile(r"[\u0590-\u05ff]")),
-    ("el", re.compile(r"[\u0370-\u03ff]")),
-)
-_EN_STOPWORDS = frozenset(
-    "the be to of and a in that have i it for not on with he as you do at "
-    "this but his by from they we say her she or an will my one all would "
-    "there their what so up out if about who get which go me when make can "
-    "like time no just him know take people into year your good some could "
-    "them see other than then now look only come its over think also back "
-    "after use two how our work first well way even new want because any "
-    "these give day most us is are was were been has had".split())
-
-
 def detect_code_language(text: str, declared: str = ""
                          ) -> tuple[str, float]:
     """Content-based code-language detection with confidence.
@@ -162,32 +178,8 @@ def detect_code_language(text: str, declared: str = ""
 
 
 def detect_prose_language(text: str) -> tuple[str, float]:
-    """Script/stopword prose-language guess with honest uncertainty.
-
-    Non-Latin scripts are detected reliably.  For Latin-script text the
-    English-stopword ratio distinguishes English from unknown-other-Latin
-    languages without a model; below 30% coverage the result is "unknown"
-    rather than a guess.
-    """
-    sample = (text or "")[:4000]
-    if not sample.strip():
-        return "", 0.0
-    letters = [c for c in sample if c.isalpha()]
-    if not letters:
-        return "", 0.0
-    for lang, rx in _SCRIPT_RANGES:
-        hits = len(rx.findall(sample))
-        if hits >= max(3, len(letters) * 0.15):
-            return lang, min(1.0, 0.6 + hits / max(1, len(sample)) * 8)
-    words = re.findall(r"[a-z]+", sample.lower())
-    if len(words) < 12:
-        return "", 0.0
-    cover = sum(1 for w in words if w in _EN_STOPWORDS) / len(words)
-    # 0.22 calibrated on a real 470-record export: clearly-English technical
-    # prose sits at >= 0.22; link-heavy fragments stay honestly "unknown"
-    if cover >= 0.22:
-        return "en", round(min(1.0, cover * 1.6), 2)
-    return "unknown", round(cover, 2)
+    """Natural language of the prose (see :mod:`.language`)."""
+    return detect_language(text)
 
 
 def is_navigation_or_marketing(text: str) -> tuple[bool, str]:
@@ -205,10 +197,13 @@ def is_navigation_or_marketing(text: str) -> tuple[bool, str]:
         return True, "navigation_list"
     sponsor = re.search(
         r"\b(?:our\s+sponsors?|platinum\s+sponsor|gold\s+sponsor|"
-        r"backed\s+by|powered\s+by\s+\w+\s*(?:cloud|platform))\b", sample, re.I)
+        r"backed\s+by|powered\s+by\s+\w+\s*(?:cloud|platform))\b", sample, re.IGNORECASE)
     if sponsor and len(links) >= 3:
         return True, "sponsor_block"
     return False, ""
+
+
+_STRUCTURED_LINE_RE = re.compile(r"^\s*(?:[-*+]\s|\d+[.)]\s|\||#{1,6}\s|>)")
 
 
 def chunk_completeness(text: str) -> dict[str, Any]:
@@ -224,7 +219,10 @@ def chunk_completeness(text: str) -> dict[str, Any]:
         out["starts_mid"] = True
         out["reasons"].append("starts_lowercase_or_continuation")
     last = t[-1]
-    if last not in ".!?:\u2026\")'\u3002\uff01\u0964" and not t.endswith("```"):
+    last_line = t[t.rfind("\n") + 1:]
+    # lists, tables and headings legitimately end without punctuation
+    if last not in ".!?:\u2026\")'\u3002\uff01\u0964`|]}" \
+            and not _STRUCTURED_LINE_RE.match(last_line):
         out["ends_mid"] = True
         out["reasons"].append("ends_without_sentence_terminal")
     fences = t.count("```")
@@ -249,20 +247,27 @@ def trim_incomplete(text: str, min_len: int = 200) -> tuple[str, list[str]]:
     comp = chunk_completeness(t)
     if comp["inside_code_block"]:
         return t, ["cannot_trim_inside_code_block"]
-    parts = [p for p in _SENT_SPLIT_RE.split(t) if p and p.strip()]
-    if len(parts) <= 1:
+    # sentence spans into the original string, so trimming is a slice and the
+    # remaining layout (lines, lists, code) is preserved exactly
+    spans, pos = [], 0
+    for m in _SENT_SPLIT_RE.finditer(t):
+        spans.append((pos, m.start()))
+        pos = m.end()
+    spans.append((pos, len(t)))
+    spans = [(a, b) for a, b in spans if t[a:b].strip()]
+    if len(spans) <= 1:
         if comp["starts_mid"] or comp["ends_mid"]:
             return t, ["trim_rejected_too_short"]
         return t, ["single_sentence"]
     start = 0
-    end = len(parts)
-    if comp["starts_mid"] and len(parts[0]) < 200:
+    end = len(spans)
+    if comp["starts_mid"] and spans[0][1] - spans[0][0] < 200:
         start = 1
         actions.append("trimmed_partial_leading_sentence")
-    if comp["ends_mid"] and len(parts[-1]) < 200:
+    if comp["ends_mid"] and spans[-1][1] - spans[-1][0] < 200:
         end -= 1
         actions.append("trimmed_partial_trailing_sentence")
-    trimmed = " ".join(p.strip() for p in parts[start:end]).strip()
+    trimmed = t[spans[start][0]:spans[end - 1][1]].strip() if start < end else ""
     if len(trimmed) < min_len:
         return t, actions + ["trim_rejected_too_short"]
     return trimmed, actions
@@ -345,8 +350,7 @@ def registrable_domain(host: str) -> str:
     host = (host or "").strip().lower().rstrip(".")
     if not host:
         return ""
-    if host.startswith("www."):
-        host = host[4:]
+    host = host.removeprefix("www.")
     parts = host.split(".")
     if len(parts) <= 2:
         return host

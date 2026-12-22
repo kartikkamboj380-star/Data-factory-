@@ -23,7 +23,7 @@ from .clean import CleanPipeline
 from .config import QualityConfig
 from .discovery.base import RawItem
 from .extract import extract_records_from_raw
-from .quality import Verifier, policy_from_config, admission_check
+from .quality import Verifier, admission_check, policy_from_config
 from .records import Record
 from .schemas import validate_record
 from .storage.chunkstore import DedupIndex, StageWriter

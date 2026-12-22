@@ -18,10 +18,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider, relevance_score, topic_keywords)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SearchFailed,
+    SourceProvider,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+)
 
 log = logging.getLogger("datafactory.provider.ecosystems")
 
@@ -90,8 +98,8 @@ class CratesIoProvider(SourceProvider):
                f"&per_page={min(100, max_results)}")
         res = await ctx.fetcher.fetch(url, headers=headers, check_robots=False)
         if not res.ok:
-            log.warning("crates.io search failed: %s", res.error or res.status)
-            return
+            raise SearchFailed(f"crates.io search failed: "
+                               f"{res.error or res.status}")
         try:
             payload = json.loads(res.body)
         except json.JSONDecodeError:
@@ -163,8 +171,8 @@ class NuGetProvider(SourceProvider):
         res = await ctx.fetcher.fetch(
             url, headers={"Accept": "application/json"}, check_robots=False)
         if not res.ok:
-            log.warning("nuget search failed: %s", res.error or res.status)
-            return
+            raise SearchFailed(f"nuget search failed: "
+                               f"{res.error or res.status}")
         try:
             payload = json.loads(res.body)
         except json.JSONDecodeError:
@@ -209,8 +217,8 @@ class MavenProvider(SourceProvider):
         res = await ctx.fetcher.fetch(
             url, headers={"Accept": "application/json"}, check_robots=False)
         if not res.ok:
-            log.warning("maven search failed: %s", res.error or res.status)
-            return
+            raise SearchFailed(f"maven search failed: "
+                               f"{res.error or res.status}")
         try:
             payload = json.loads(res.body)
         except json.JSONDecodeError:

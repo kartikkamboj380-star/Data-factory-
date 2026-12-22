@@ -10,8 +10,11 @@ from __future__ import annotations
 import abc
 import logging
 import re
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable
+from typing import Any
+
+from ..util import keyword_pattern
 
 log = logging.getLogger("datafactory.discovery")
 
@@ -30,6 +33,11 @@ class RawItem:
     meta: dict[str, Any] = field(default_factory=dict)
     inline: bool = True
     depth: int = 0
+
+
+class SearchFailed(RuntimeError):
+    """A provider's search request failed before returning anything, so the
+    provider is reported as failed rather than as having no data."""
 
 
 @dataclass
@@ -110,19 +118,22 @@ def available_providers() -> list[dict[str, str]]:
 def load_all_providers() -> None:
     """Import built-in provider modules so they self-register."""
     from .providers import (  # noqa: F401  (import for side effect)
-        archive_provider, docs_crawl_provider, ecosystems_provider,
-        github_provider, gitlab_provider, huggingface_provider,
-        local_provider, npm_provider, pypi_provider, web_provider,
+        archive_provider,
+        docs_crawl_provider,
+        ecosystems_provider,
+        github_provider,
+        gitlab_provider,
+        huggingface_provider,
+        local_provider,
+        npm_provider,
+        pypi_provider,
+        reference_provider,
+        web_provider,
     )
 
 
 # ------------------------------------------------------------- topic utilities
-_STOPWORDS = set("""a an and are as at be by for from has have how in is it its
-of on or that the their there these this to was we were what when where which
-who will with you your create make build new best top about into over under
-dataset data set please i want need containing contains including include
-includes beginner advanced intermediate knowledge source sources similar
-various different many much more most such same via per""".split())
+_STOPWORDS = set(["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "how", "in", "is", "it", "its", "of", "on", "or", "that", "the", "their", "there", "these", "this", "to", "was", "we", "were", "what", "when", "where", "which", "who", "will", "with", "you", "your", "create", "make", "build", "new", "best", "top", "about", "into", "over", "under", "dataset", "data", "set", "please", "i", "want", "need", "containing", "contains", "including", "include", "includes", "beginner", "advanced", "intermediate", "knowledge", "source", "sources", "similar", "various", "different", "many", "much", "more", "most", "such", "same", "via", "per"])
 
 _LANGUAGE_KEYWORDS: dict[str, list[str]] = {
     "python": ["python", "py", "django", "flask", "numpy", "pandas"],
@@ -162,6 +173,14 @@ def topic_keywords(topic: str, dataset_type: str = "general") -> list[str]:
     return out[:12] or [topic.strip()[:60] or "programming"]
 
 
+def topic_terms(topic: str) -> list[str]:
+    """The topic's own words, without stopwords or language aliases."""
+    words = (w.strip(".") if w != ".net" else w
+             for w in re.findall(r"[a-z0-9+#.]+", topic.lower()))
+    return list(dict.fromkeys(
+        w for w in words if len(w) > 1 and w not in _STOPWORDS))
+
+
 def query_from_keywords(keywords: list[str], max_terms: int = 4) -> str:
     return " ".join(keywords[:max_terms])
 
@@ -171,5 +190,5 @@ def relevance_score(text: str, keywords: list[str]) -> float:
     if not text or not keywords:
         return 0.0
     hay = text.lower()
-    hits = sum(1 for k in keywords if k.lower() in hay)
+    hits = sum(1 for k in keywords if keyword_pattern(k).search(hay))
     return min(1.0, hits / max(1, min(len(keywords), 5)))

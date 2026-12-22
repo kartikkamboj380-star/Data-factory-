@@ -74,6 +74,11 @@ class Metrics:
             self.stages[name] = StageLedger(name=name)
         return self.stages[name]
 
+    def note_once(self, name: str, note: str) -> None:
+        notes = self.stage(name).notes
+        if note not in notes:
+            notes.append(note)
+
     def stage_in(self, name: str, records: int = 1, bytes_: int = 0) -> None:
         s = self.stage(name)
         s.in_records += records

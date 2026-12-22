@@ -9,18 +9,18 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-
 from datafactory.clean.dedup import exact_key
 from datafactory.clean.pipeline import CleanPipeline
 from datafactory.config import Config, QualityConfig
-from datafactory.extract.structuring import (derive_topic_label,
-                                             structure_records)
-from datafactory.quality.content_analysis import (chunk_completeness,
-                                                  classify_difficulty,
-                                                  detect_prose_language,
-                                                  registrable_domain,
-                                                  trim_incomplete)
+from datafactory.extract.structuring import derive_topic_label, structure_records
 from datafactory.quality.code_verify import scan_and_redact_secrets
+from datafactory.quality.content_analysis import (
+    chunk_completeness,
+    classify_difficulty,
+    detect_prose_language,
+    registrable_domain,
+    trim_incomplete,
+)
 from datafactory.quality.verifier import Verifier
 from datafactory.records import Record
 from datafactory.storage.chunkstore import DedupIndex
@@ -294,23 +294,24 @@ def test_i10_exact_and_near_dup_deterministic(tmp_path):
 def test_i11_export_budget_is_hard_cap(tmp_path):
     """A record that would exceed the budget must not be written."""
     import asyncio as _asyncio
-    from datafactory.storage import StageWriter, stage_dir
-    from datafactory.records import Stage
+
     from datafactory.agent.orchestrator import Orchestrator
     from datafactory.agent.planner import build_plan
+    from datafactory.records import Stage
+    from datafactory.storage import StageWriter, stage_dir
 
     cfg = Config()
     cfg.workdir = str(tmp_path / "w")
     cfg.quality_profile = "balanced"
     cfg.export.allow_overshoot = False
     plan = build_plan("Create a Python programming dataset", cfg)
-    plan.target_bytes = 2500         # admits ~2 records of this size
-    plan.target_size = "2500 B"
+    plan.target_bytes = 60_000       # ~40 of the 60 records fit
+    plan.target_size = "60000 B"
     orch = Orchestrator(cfg, "Create a Python programming dataset",
                         plan=plan)
     try:
         w = StageWriter(stage_dir(orch.workdir, Stage.VERIFIED), 64 << 20)
-        for i in range(8):
+        for i in range(60):
             w.write_record(_mk(f"record {i} " + "payload text " * 30,
                                source_url="https://pypi.org/pypi/x/json",
                                source_provider="pypi", source_id="x",
@@ -328,7 +329,9 @@ def test_i11_export_budget_is_hard_cap(tmp_path):
     assert result["records_exported"] >= 1
     assert result["budget_exhausted"] is True
     assert result["budget_skipped_records"] >= 1
-    assert result["target_reached"] is True   # cap = requested size delivered
+    # within the documented 3% tolerance of the requested size
+    assert size >= 0.97 * plan.target_bytes
+    assert result["target_reached"] is True
 
 
 # ---- I.12: counters reconcile including parent/child expansion -------------
@@ -382,9 +385,10 @@ def test_i13_resume_does_not_duplicate(tmp_path):
 # ---- I.14: a failed provider must not stop other providers -----------------
 def test_i14_provider_failure_isolation():
     import asyncio
-    from datafactory.discovery.base import DiscoveryContext, RawItem
+
     from datafactory.collect.fetcher import AsyncFetcher
     from datafactory.config import NetworkConfig
+    from datafactory.discovery.base import DiscoveryContext, RawItem
 
     class ExplodingProvider:
         name = "exploding"

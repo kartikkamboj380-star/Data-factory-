@@ -12,11 +12,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    query_from_keywords, register_provider, relevance_score,
-                    topic_keywords)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SearchFailed,
+    SourceProvider,
+    query_from_keywords,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+)
 
 log = logging.getLogger("datafactory.provider.npm")
 
@@ -49,6 +56,9 @@ class NpmProvider(SourceProvider):
                 f"{k}={v}" for k, v in params.items())
             result = await ctx.fetcher.fetch(url, check_robots=False)
             if not result.ok:
+                if not hits:
+                    raise SearchFailed(f"npm search failed: "
+                                       f"{result.error or result.status}")
                 log.warning("npm search failed: %s", result.error or result.status)
                 break
             try:

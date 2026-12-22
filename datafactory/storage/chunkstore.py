@@ -12,8 +12,11 @@ from __future__ import annotations
 import json
 import os
 import threading
+from array import array
+from collections import Counter, OrderedDict
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from ..records import Record, Stage, record_from_json
 
@@ -89,6 +92,13 @@ class StageWriter:
             if self._fh:
                 self._fh.flush()
 
+    def sync(self) -> None:
+        """Flush and fsync: what was written survives a crash."""
+        with self._lock:
+            if self._fh:
+                self._fh.flush()
+                os.fsync(self._fh.fileno())
+
     def close(self) -> None:
         with self._lock:
             if self._fh:
@@ -104,10 +114,10 @@ class StageWriter:
     def records_written(self) -> int:
         return self._records_written
 
-    def __enter__(self) -> "StageWriter":
+    def __enter__(self) -> StageWriter:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
 
@@ -179,9 +189,17 @@ class DedupIndex:
 
     * exact keys: sha256 of normalized text
     * near-dup keys: MinHash band signatures (insert-only LSH lookup)
+
+    ``kind`` separates document-level entries from typed-record entries, so a
+    structured child is never compared with the document it was cut from.
+
+    With ``autocommit=False`` writes stay in one open transaction until
+    :meth:`commit`.  The orchestrator commits only after the records they
+    describe are on disk, so a crash can never leave the index claiming data
+    that was lost.
     """
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, autocommit: bool = True):
         import sqlite3
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -195,15 +213,30 @@ class DedupIndex:
             );
             CREATE TABLE IF NOT EXISTS bands (
                 band TEXT NOT NULL, sig TEXT NOT NULL, record_id TEXT NOT NULL,
-                PRIMARY KEY (band, sig)
-            );
-            CREATE TABLE IF NOT EXISTS signatures (
-                record_id TEXT PRIMARY KEY, sig BLOB NOT NULL
+                PRIMARY KEY (band, sig, record_id)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS token_sets (
+                record_id TEXT PRIMARY KEY, hashes BLOB NOT NULL
             );
             """
         )
         self._conn.commit()
         self._lock = threading.Lock()
+        self._token_cache: OrderedDict[str, array] = OrderedDict()
+        self.autocommit = autocommit
+
+    def _written(self) -> None:
+        if self.autocommit:
+            self._conn.commit()
+
+    def commit(self) -> None:
+        with self._lock:
+            self._conn.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            self._conn.rollback()
+            self._token_cache.clear()
 
     def seen_exact(self, key: str) -> str | None:
         with self._lock:
@@ -212,52 +245,80 @@ class DedupIndex:
         return row[0] if row else None
 
     def add_exact(self, key: str, record_id: str) -> None:
+        """Buffer an exact-key mapping; call ``commit()`` to persist a batch
+        atomically (one fsync per batch instead of one per record).  Within a
+        single process the in-memory cache in CleanPipeline catches duplicates
+        immediately, so buffering is safe for crash recovery: an uncommitted
+        batch is simply reprocessed on resume."""
         with self._lock:
             self._conn.execute(
                 "INSERT OR IGNORE INTO exact(key, record_id) VALUES (?,?)",
                 (key, record_id))
-            self._conn.commit()
+            self._written()
 
-    def lookup_bands(self, bands: list[str]) -> str | None:
-        """Return record id sharing any band bucket (candidate near-duplicate)."""
-        if not bands:
-            return None
+    _BUCKET_SCAN = 200      # records read from one bucket
+    _MAX_CANDIDATES = 128   # records compared per lookup
+
+    def lookup_bands(self, bands: list[str], kind: str = "") -> list[str]:
+        """Candidate near-duplicates, most shared band buckets first.
+
+        A bucket keeps every record that landed in it: a dissimilar record
+        that arrived first must not hide a true near-duplicate.  A duplicate
+        shares many buckets while unrelated template text shares few, so
+        ranking by shared buckets finds it within a bounded number of checks.
+        """
+        hits: Counter[str] = Counter()
         with self._lock:
-            for b in bands:
-                row = self._conn.execute(
-                    "SELECT record_id FROM bands WHERE sig=? LIMIT 1",
-                    (b,)).fetchone()
-                if row:
-                    return row[0]
-        return None
+            for i, sig in enumerate(bands):
+                # (band, sig) leads the primary key: an index seek, not a scan
+                hits.update(row[0] for row in self._conn.execute(
+                    "SELECT record_id FROM bands WHERE band=? AND sig=?"
+                    " LIMIT ?", (f"{kind}{i}", sig, self._BUCKET_SCAN)))
+        return [rid for rid, _ in hits.most_common(self._MAX_CANDIDATES)]
 
-    def add_bands(self, bands: list[str], record_id: str) -> None:
+    def add_bands(self, bands: list[str], record_id: str,
+                  kind: str = "") -> None:
         with self._lock:
             self._conn.executemany(
                 "INSERT OR IGNORE INTO bands(band, sig, record_id) VALUES (?,?,?)",
-                [(str(i), sig, record_id) for i, sig in enumerate(bands)])
-            self._conn.commit()
+                [(f"{kind}{i}", sig, record_id) for i, sig in enumerate(bands)])
+            self._written()
 
-    def set_signature(self, record_id: str, sig: list[int]) -> None:
-        import struct
-        blob = struct.pack(f"<{len(sig)}Q", *sig)
+    # token arrays of popular candidates are read many times (~500 B each)
+    _TOKEN_CACHE = 20_000
+
+    def set_tokens(self, record_id: str, hashes: set[int]) -> None:
+        """Store a record's 32-bit token hashes (for exact verification)."""
+        stored = array("I", sorted(hashes))
         with self._lock:
             self._conn.execute(
-                "INSERT OR REPLACE INTO signatures(record_id, sig) VALUES (?,?)",
-                (record_id, blob))
-            self._conn.commit()
+                "INSERT OR REPLACE INTO token_sets(record_id, hashes)"
+                " VALUES (?,?)", (record_id, stored.tobytes()))
+            self._remember(record_id, stored)
+            self._written()
 
-    def get_signature(self, record_id: str) -> list[int] | None:
-        import struct
+    def get_tokens(self, record_id: str) -> array | None:
+        """The stored token hashes (unique, sorted)."""
         with self._lock:
+            stored = self._token_cache.get(record_id)
+            if stored is not None:
+                self._token_cache.move_to_end(record_id)
+                return stored
             row = self._conn.execute(
-                "SELECT sig FROM signatures WHERE record_id=?",
+                "SELECT hashes FROM token_sets WHERE record_id=?",
                 (record_id,)).fetchone()
-        if not row:
-            return None
-        blob: bytes = row[0]
-        n = len(blob) // 8
-        return list(struct.unpack(f"<{n}Q", blob))
+            if not row:
+                return None
+            stored = array("I")
+            stored.frombytes(row[0])
+            self._remember(record_id, stored)
+            return stored
+
+    def _remember(self, record_id: str, stored: array) -> None:
+        self._token_cache[record_id] = stored
+        self._token_cache.move_to_end(record_id)
+        if len(self._token_cache) > self._TOKEN_CACHE:
+            self._token_cache.popitem(last=False)
 
     def counts(self) -> dict[str, int]:
         with self._lock:

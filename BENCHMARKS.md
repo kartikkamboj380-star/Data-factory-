@@ -40,6 +40,89 @@ stored body** (40,256 B, byte-identical, no content transfer). Oversize
 responses keep validators; a 304 without a cached body re-fetches once
 without the conditional headers (correctness preserved).
 
+## 0.2 v0.5.0 merged tree vs PR #7 vs main — one machine, same session (2026-12-22)
+
+Same harness (`benchmarks/bench_e2e.py --docs 4000 --repeats 3`), same
+deterministic corpus, three clean trees run sequentially in one session:
+`main` = `32bf43a`, PR #7 = `origin/arena/1185c0c8-data-factory` (tip
+`b5cc8f6`), merged v0.5.0 = the release commit. Hardware: sandbox with
+2-core Xeon @ 2.60 GHz, 3.9 GB RAM, 20 GB free disk, Python 3.11.2, no GPU.
+
+| Metric (median of 3) | main `32bf43a` | PR #7 tip | **v0.5.0 merged** |
+|---|---:|---:|---:|
+| Wall | 42.19 s (41.26–42.90) | 36.36 s (34.45–36.94) | **37.28 s (36.39–38.88)** |
+| CPU time | 41.74 s | 35.87 s | 36.99 s |
+| Exported records | 4,707 | 7,268 | **7,268** |
+| Exported records/s | 111.6 | 199.9 | **194.9** |
+| Exported bytes | 17,057,850 | 33,061,224 | **33,445,081** |
+| Peak RSS (max) | 144.0 MB | 189.7 MB | **192.1 MB** |
+
+* v0.5.0 vs main: wall **−11.6%**, exported records **+54%**, effective
+  records/s **+75%** — while running PR #6's extra quality gates
+  (stale-Python-2 scan per child, context-free filter, license-policy
+  additions).
+* v0.5.0 vs PR #7 tip: +2.5% wall for those extra quality gates. Session
+  noise on this sandbox is ≈2 s (5%): a paired same-session re-check later
+  the same day measured PR #7 tip at 39.20 s (2 repeats) vs v0.5.0 at
+  39.29 s (3 repeats) — i.e. parity, with the quality gates included. An
+  intermediate integration state cost +50%: the layered language gate called
+  the pure-Python langdetect for *script-level* requests per record; that is
+  now consulted only for language-code requests (see the v0.5.0 changelog),
+  and the Jaccard size-ratio early exit paid the rest back.
+
+Synthetic micro-benchmark (`python -m datafactory.cli benchmark --profile
+standard`, 400 docs, 2 repeats): v0.4.0 clean stage 0.851 s -> v0.5.0
+0.444 s wall / 0.444 s clean on the same input (1.9x).
+
+Gold evaluation calibration (`datafactory benchmark --gold`, v1.0.0 set,
+36 cases / 14 gates, fully offline): accuracy **1.000**, false accepts
+**0**, false rejects **0**. CI floors are lower (0 false accepts, P/R
+>= 0.9) — the floors are regression alarms, not claims of perfection; the
+sample is small and hand-labelled (see the limitations note in
+docs/EVAL_CALIBRATION.md).
+
+## 0.1 Branch vs main (32bf43a) — same session, same input (2026-12-22)
+
+`benchmarks/bench_e2e.py --docs 4000 --repeats 3` (deterministic offline
+corpus, seed 20261222, 8.81 MB / 4,000 docs; local provider only, so the
+network never enters the numbers). Main = commit `32bf43a`, branch =
+`11aeb68`, both clean trees, sequential in one session on the sandbox
+(2-core Xeon, Python 3.11, no GPU). Machine-readable results:
+`benchmarks/results/main-4000.json`, `benchmarks/results/branch-4000.json`.
+
+| Metric (median of 3) | main `32bf43a` | branch `11aeb68` | Delta |
+|---|---:|---:|---|
+| Wall | 46.20 s (44.74–46.59) | 35.54 s (34.90–36.16) | **−23.1%** |
+| CPU time | 45.55 s | 35.20 s | **−22.7%** |
+| Input docs/s | 86.6 | 112.5 | +29.9% |
+| Exported records | 4,707 | 7,268 | +54.4% |
+| Exported records/s | 101.9 | 204.5 | +100.7% |
+| Exported bytes | 17,057,850 | 33,061,224 | +93.8% |
+| Peak RSS (max) | 139.6 MB | 190.1 MB | +50.5 MB |
+
+The outputs are **not identical**, so this is not a pure speed-on-same-output
+claim; per-stage counts explain the difference:
+
+| Stage (in → accepted) | main | branch |
+|---|---|---|
+| collect | 4000 → 4000 | 4000 → 3938 |
+| clean (incl. structuring) | 4000 → 2694 parents → 6,518 children | 3938 → 2656 parents → 7,268 children |
+| verify | 6,518 → 6,518 | 7,268 → 7,268 |
+| export | 6,518 → **4,707** | 7,268 → **7,268** |
+
+* Branch extraction drops 62 sub-80-char documents (badge-only files) at the
+  extract floor instead of carrying them through clean.
+* Branch structuring retains more of each document's sections as typed
+  children (7,268 vs 6,518 from a similar parent count).
+* Main's export admission discarded 1,811 verified records; the branch
+  export admits every verified record under the byte budget. The branch is
+  faster **and** exports more complete data; the cost is +50 MB peak RSS
+  (more records resident). Exported-record throughput roughly doubles.
+
+Live end-to-end sanity (same instruction as the audit below, 10 MB target):
+1,168 records / 9,999,963 bytes exported, target reached, ledger recount
+matches, peak process RSS 128 MB, no GPU (honest `nvidia-smi not found`).
+
 ## 0. v0.3 benchmarks (current code, 2026-12-21)
 
 **Hardware:** 2 vCPU, 3.9 GB RAM, ~19 GB free disk, Python 3.11.2, Linux 6.1

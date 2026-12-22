@@ -23,10 +23,17 @@ import json
 import logging
 import os
 import urllib.parse
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider, relevance_score, topic_keywords)
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SearchFailed,
+    SourceProvider,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+)
 
 log = logging.getLogger("datafactory.provider.gitlab")
 
@@ -68,6 +75,9 @@ class GitlabProvider(SourceProvider):
             res = await ctx.fetcher.fetch(url, headers=_headers(),
                                           check_robots=False)
             if not res.ok:
+                if not projects:
+                    raise SearchFailed(f"gitlab search failed: "
+                                       f"{res.error or res.status}")
                 log.warning("gitlab search failed: %s (status=%s)",
                             res.error or "http", res.status)
                 break

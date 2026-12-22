@@ -98,7 +98,7 @@ class HardwareProfile:
 
     # ------------------------------------------------------------ detection
     @classmethod
-    def detect(cls, mode: str = "auto", max_ram_mb: int = 0) -> "HardwareProfile":
+    def detect(cls, mode: str = "auto", max_ram_mb: int = 0) -> HardwareProfile:
         import platform as _platform
         import sys
 
@@ -237,7 +237,7 @@ def format_hardware_report(prof: HardwareProfile) -> str:
         f"  disk free        : {prof.disk_free_gb:.1f} GB / "
         f"{prof.disk_total_gb:.1f} GB",
         "  gpu              : "
-        + (f"{g.name} ({g.vram_mb} MB, driver {g.driver_version}, "  # noqa: E501
+        + (f"{g.name} ({g.vram_mb} MB, driver {g.driver_version}, "
            f"CUDA {g.cuda_version or 'unknown'})" if g.available
            else f"not available ({g.error})"),
         f"  effective mode   : {prof.effective_mode}"

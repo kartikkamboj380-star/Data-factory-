@@ -33,7 +33,7 @@ datafactory init --path config/default.yaml
 | `providers` | list | `[]` | force providers (bypasses planner choice) |
 | `provider_options` | dict | `{}` | per-provider options (see below) |
 | `quality_profile` | str | `balanced` | `strict` / `balanced` / `fast` export gate |
-| `languages` | str | `""` | natural-language scope, e.g. `hi,en` (script gate) |
+| `languages` | str | `""` | natural-language scope, e.g. `hi,en` (script gate); empty = named in the request, else English for an English request; `any` = every language |
 | `region` | str | `""` | regional context, e.g. `IN` for India-focused datasets |
 
 ## `network`
@@ -84,7 +84,7 @@ datafactory init --path config/default.yaml
 | `min_word_count` | `40` | |
 | `max_boilerplate_ratio` | `0.55` | |
 | `near_dup_threshold` | `0.85` | MinHash Jaccard bar |
-| `minhash_num_perm` / `minhash_bands` | `64` / `16` | must divide evenly |
+| `minhash_num_perm` / `minhash_bands` | `128` / `16` | must divide evenly |
 | `corroboration_min_sources` | `2` | independent hosts for VERIFIED |
 | `enable_contradiction_check` | `true` | flags, never drops |
 | `languages_allowed` | `[]` | empty = all (script gate off) |
@@ -152,6 +152,10 @@ provider_options:
   huggingface:
     query: "python tutorials"
     max_results: 100
+  reference:                  # curated, license-checked tutorials (built-in list)
+    sources: [...]            # optional extra source dicts (see below)
+  reference_library:          # extended curated manuals, collected in batches
+    sources: [...]
 ```
 
 ## Environment examples
@@ -207,3 +211,5 @@ works ad hoc: `datafactory cleanup --workdir workdir [--all]`.
 | `local` | `paths` | `[]` | files/directories to read (offline) |
 | `local` | `include` / `exclude` | `[]` | glob filters on file names |
 | `local` | `license` | `""` | license to attribute to local files |
+| `reference` / `reference_library` | `sources` | built-in curated list | extra source dicts: `repo`, `ref`, `paths` (files or directories), `license`, optional `exclude`, `substitutions`, `batch` (files per round-robin batch; `0` = all) and `extended: true` (collect via `reference_library` instead of `reference`) |
+| `reference` / `reference_library` | `concurrency` | `4` | parallel file fetches per source |

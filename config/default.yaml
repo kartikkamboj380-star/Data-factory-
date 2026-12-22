@@ -61,7 +61,7 @@ quality:
   min_word_count: 40
   max_boilerplate_ratio: 0.55
   near_dup_threshold: 0.85
-  minhash_num_perm: 64
+  minhash_num_perm: 128
   minhash_bands: 16
   corroboration_min_sources: 2
   enable_contradiction_check: true

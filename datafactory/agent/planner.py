@@ -20,41 +20,42 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import Config
-from ..util import parse_size
 from ..discovery.base import topic_keywords
+from ..discovery.reference_sources import matching_sources
+from ..util import parse_size
 
 _SIZE_RE = re.compile(
-    r"(\d+(?:[.,]\d+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b", re.I)
+    r"(\d+(?:[.,]\d+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b", re.IGNORECASE)
 
 _TYPE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("gk", re.compile(r"\b(gk|general knowledge|world knowledge|"
-                      r"facts? (dataset|corpus)|trivia)\b", re.I)),
+                      r"facts? (dataset|corpus)|trivia)\b", re.IGNORECASE)),
     ("qa", re.compile(r"\b(question[s]?[ -]answers?|q&a|quiz|faq|"
-                      r"questions and answers)\b", re.I)),
+                      r"questions and answers)\b", re.IGNORECASE)),
     ("instruction", re.compile(r"\b(instruction(s)?[ -]following|"
                                r"instruct(g|ion)?|prompts?|finetun(e|ing)|"
-                               r"fine[- ]tuning)\b", re.I)),
+                               r"fine[- ]tuning)\b", re.IGNORECASE)),
     ("conversational", re.compile(r"\b(conversation(s|al)?|dialog(ue)?|"
-                                  r"chat(ting)?)\b", re.I)),
+                                  r"chat(ting)?)\b", re.IGNORECASE)),
     ("reasoning", re.compile(r"\b(reasoning|chain[ -]of[ -]thought|"
-                             r"step[ -]by[ -]step|logic(al)?)\b", re.I)),
+                             r"step[ -]by[ -]step|logic(al)?)\b", re.IGNORECASE)),
     ("educational", re.compile(r"\b(educat(e|ion|ional)|tutorial(s)?|"
                                r"course(s)?|lesson(s)?|curriculum|learn(ing)?)\b",
-                               re.I)),
+                               re.IGNORECASE)),
     ("math_science", re.compile(r"\b(math(s|ematics)?|physics|chemistry|"
                                 r"biology|scientific|algebra|calculus|"
-                                r"geometry|statistics)\b", re.I)),
+                                r"geometry|statistics)\b", re.IGNORECASE)),
     ("technical_docs", re.compile(r"\b(documentation|docs|api reference|"
-                                  r"manual|handbook|specification)s?\b", re.I)),
+                                  r"manual|handbook|specification)s?\b", re.IGNORECASE)),
     ("programming", re.compile(r"\b(programm(ing|er)|cod(e|ing)|software|"
                                r"developer|source code|snippet(s)?|"
-                               r"development)\b", re.I)),
+                               r"development)\b", re.IGNORECASE)),
 ]
 
 _LANG_RE = re.compile(
     r"(?<![\w])(python|javascript|typescript|c#|csharp|c\+\+|cpp|java|"
     r"golang|rust|ruby|php|swift|kotlin|scala|sql|html|css|perl|r|matlab|"
-    r"\.net|dotnet|node(?:\.js)?|react|django|flutter)(?![\w+#])", re.I)
+    r"\.net|dotnet|node(?:\.js)?|react|django|flutter)(?![\w+#])", re.IGNORECASE)
 
 # natural (human) language scope: "in Hindi and English", "multilingual", ...
 _NATLANG_MAP = {"hindi": "hi", "english": "en", "bengali": "bn",
@@ -65,9 +66,13 @@ _NATLANG_MAP = {"hindi": "hi", "english": "en", "bengali": "bn",
                 "gujarati": "gu", "kannada": "kn", "malayalam": "ml",
                 "punjabi": "pa", "odia": "or", "assamese": "as"}
 _NATLANG_RE = re.compile(
-    r"\b(" + "|".join(_NATLANG_MAP) + r")\b", re.I)
+    r"\b(" + "|".join(_NATLANG_MAP) + r")\b", re.IGNORECASE)
+_ANY_LANGUAGE_RE = re.compile(
+    r"\b(multi-?lingual|(all|any) (natural )?languages?)\b", re.IGNORECASE)
+_ENGLISH_REQUEST_RE = re.compile(
+    r"\b(create|make|build|collect|generate|gather|prepare|get|give)\b", re.IGNORECASE)
 _INDIAN_CONTEXT_RE = re.compile(
-    r"\b(india(n)?|bharat|indian gk|hindustan)\b", re.I)
+    r"\b(india(n)?|bharat|indian gk|hindustan)\b", re.IGNORECASE)
 
 # package registries only make sense for their own ecosystems
 _REGISTRY_LANGUAGES = {"pypi": {"python"}, "npm": {"javascript", "typescript",
@@ -75,6 +80,10 @@ _REGISTRY_LANGUAGES = {"pypi": {"python"}, "npm": {"javascript", "typescript",
                        "crates": {"rust"}, "nuget": {"c#", "csharp", ".net",
                                                      "dotnet", "f#"},
                        "maven": {"java", "kotlin", "scala", "jvm"}}
+# asking for one of these makes package pages wanted, not just filler
+_PACKAGES_WANTED_RE = re.compile(
+    r"\b(packages?|librar(y|ies)|apis?|sdks?|frameworks?|ecosystem|pypi|"
+    r"npm|crates?|nuget|maven)\b", re.IGNORECASE)
 
 _PROVIDER_BY_TYPE: dict[str, list[str]] = {
     "programming": ["github", "gitlab", "pypi", "npm", "crates", "nuget",
@@ -152,7 +161,7 @@ class Plan:
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Plan":
+    def from_dict(cls, d: dict[str, Any]) -> Plan:
         providers = [ProviderPlan(**p) for p in d.get("providers", [])]
         return cls(
             instruction=d.get("instruction", ""),
@@ -250,6 +259,14 @@ def parse_instruction(instruction: str,
         region = "IN"
     if indian_context and "en" not in languages:
         languages.append("en")
+    if (_ANY_LANGUAGE_RE.search(text)
+            or cfg.languages.strip().lower() in ("any", "all")):
+        languages = []
+    elif (not languages and text.isascii()
+          and _ENGLISH_REQUEST_RE.search(text)):
+        languages = ["en"]
+        notes.append("no natural language named: keeping English text "
+                     "(set languages: any to keep every language)")
     language_cfg = ",".join(languages)
 
     # ----------------------------------------------------- topic label
@@ -278,6 +295,11 @@ def parse_instruction(instruction: str,
         elif language in ("javascript", "typescript", "node", "react"):
             prefs = ["npm", "github", "docs", "web"]
         base_list = _ordered(base_list, prefs)
+    curated = matching_sources(topic, language)
+    if curated:
+        base_list = _ordered(base_list, ["reference"])
+        if any(s.get("extended") for s in curated):
+            base_list.append("reference_library")
     if re.search(r"(?i)common\s*crawl|web\s*archive", text):
         base_list.insert(0, "commoncrawl")
     if re.search(r"(?i)hugging\s*face|open[- ]source datasets", text):
@@ -292,15 +314,28 @@ def parse_instruction(instruction: str,
     global_budget = min(target_bytes * raw_factor, 20 * 1024**3)
     weights = {"pypi": 1.5, "npm": 1.5, "crates": 1.5, "nuget": 1.5,
                "maven": 1.5, "github": 1.5, "gitlab": 1.0, "huggingface": 1.0,
-               "docs": 1.0, "web": 1.0, "commoncrawl": 1.0, "local": 1.0}
+               "docs": 1.0, "web": 1.0, "commoncrawl": 1.0, "local": 1.0,
+               "reference": 1.0, "reference_library": 1.0}
     wsum = sum(weights.get(n, 1.0) for n in base_list) or 1.0
     providers: list[ProviderPlan] = []
     budget_allocation: dict[str, int] = {}
+    # collection tiers: curated references first, then search providers, then
+    # long reference manuals, and package registries last unless packages or
+    # APIs were asked for (they pick packages by name, so a learning dataset
+    # built from them fills up with install notes).  Each tier runs only
+    # while the byte target is not met.
+    packages_wanted = (dataset_type == "technical_docs"
+                       or bool(_PACKAGES_WANTED_RE.search(text)))
     for name in base_list:
         share = int(global_budget * weights.get(name, 1.0) / wsum)
         budget_allocation[name] = share
+        tier = (0 if name == "reference" else
+                2 if name == "reference_library" else
+                3 if name in _REGISTRY_LANGUAGES and not packages_wanted
+                else 1)
         providers.append(ProviderPlan(
-            name=name, options={"budget_bytes": share},
+            name=name, options={"budget_bytes": share, "tier": tier,
+                                "language": language},
             rationale=_rationale(name, dataset_type, language)))
 
     # ------------------------------------------------------------- export
@@ -402,6 +437,8 @@ def _rationale(provider: str, dataset_type: str, language: str) -> str:
         "huggingface": "open dataset discovery, cards & STREAMING rows",
         "commoncrawl": "large web archive (CDX + WARC) for scale",
         "local": "user-provided local files (offline)",
+        "reference": "curated, license-checked official tutorials and guides",
+        "reference_library": "curated reference manuals, to fill what is left",
     }
     return reasons.get(provider, "")
 
@@ -576,7 +613,8 @@ def apply_config_overrides(plan: Plan, cfg: Config) -> Plan:
         plan.topic_label = _topic_label(cfg.topic)
         plan.keywords = topic_keywords(plan.topic, plan.dataset_type)
     if cfg.languages:
-        plan.languages = cfg.languages
+        plan.languages = ("" if cfg.languages.strip().lower() in ("any", "all")
+                          else cfg.languages)
     if cfg.region:
         plan.region = cfg.region
     if cfg.record_types:

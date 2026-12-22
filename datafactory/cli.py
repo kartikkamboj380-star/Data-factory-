@@ -76,6 +76,9 @@ def _build_config(args: argparse.Namespace) -> Config:
     if getattr(args, "adapter", None):
         overrides.setdefault("export", {})
         overrides["export"]["adapter_format"] = args.adapter
+    if getattr(args, "include_unknown_license", False):
+        overrides.setdefault("export", {})
+        overrides["export"]["include_unknown_license"] = True
     if getattr(args, "record_types", None):
         overrides["record_types"] = [t.strip() for t in
                                      args.record_types.split(",") if t.strip()]
@@ -153,10 +156,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not instruction:
         print("error: empty instruction", file=sys.stderr)
         return 2
+    from .agent.planner import build_plan
     print(f"DATA FACTORY v{__version__}")
     print(f"  instruction : {instruction}")
     print(f"  workdir     : {cfg.workdir}")
-    print(f"  target size : {cfg.target_size}")
+    print(f"  target size : {build_plan(instruction, cfg).target_size}")
     try:
         return asyncio.run(_run_job(cfg, instruction, resume=False))
     except KeyboardInterrupt:
@@ -324,8 +328,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 def cmd_validate(args: argparse.Namespace) -> int:
     """Validate a JSONL dataset against the record schemas (independent)."""
-    from .schemas import SCHEMA_VERSION, validate_export_set
     from .records import record_from_json
+    from .schemas import SCHEMA_VERSION, validate_export_set
     path = Path(args.input)
     if not path.exists():
         print(f"error: {path} does not exist", file=sys.stderr)
@@ -392,6 +396,16 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 
 def cmd_benchmark(args: argparse.Namespace) -> int:
     """Run the synthetic local benchmark (no network needed)."""
+    if getattr(args, "gold", False):
+        from .quality.golden import run_gold_report
+        result = run_gold_report()
+        if args.out:
+            Path(args.out).write_text(
+                json.dumps(result, indent=2, ensure_ascii=False))
+            print(f"gold evaluation report written to {args.out}")
+        else:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
     from .benchmark import run_benchmark
     result = run_benchmark(profile=args.profile, out=Path(args.out)
                            if args.out else None)
@@ -432,7 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--output", "--workdir", dest="workdir", default=None,
                     help="output working directory")
     sp.add_argument("--language", default=None,
-                    help="natural language(s), e.g. 'en' or 'hi,en'")
+                    help="natural language(s), e.g. 'en' or 'hi,en'; 'any' keeps all")
     sp.add_argument("--record-types", default=None, dest="record_types",
                     help="comma list: qa,instruction,code,explanation,"
                          "tutorial,document or 'mixed'")
@@ -460,6 +474,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--cache-dir", default=None, dest="cache_dir")
     sp.add_argument("--max-cache-size", default=None, dest="max_cache_size")
     sp.add_argument("--no-robots", action="store_true", dest="no_robots")
+    sp.add_argument("--include-unknown-license", action="store_true",
+                    help="keep records with unknown licenses (internal use)")
     sp.add_argument("--config", default=None, help="config YAML path")
     sp.add_argument("--log-level", default=None,
                     choices=["DEBUG", "INFO", "WARNING", "ERROR"])
@@ -504,7 +520,7 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["strict", "balanced", "fast"],
                     help="quality profile (strict exports VERIFIED only)")
     sp.add_argument("--language", default=None,
-                    help="natural-language scope, e.g. 'hi,en'")
+                    help="natural-language scope, e.g. 'hi,en'; 'any' keeps all")
     sp.add_argument("--region", default=None,
                     help="regional context, e.g. 'IN' for India")
     sp.add_argument("--keep-raw", action="store_true",
@@ -523,10 +539,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="hardware mode")
     sp.add_argument("--max-ram-mb", type=int, default=None,
                     dest="max_ram_mb")
+    sp.add_argument("--include-unknown-license", action="store_true",
+                    help="keep records with unknown licenses (internal use; "
+                         "they are marked redistributable=false)")
     add_common(sp)
     sp.set_defaults(func=cmd_run)
 
     sp = sub.add_parser("resume", help="resume a paused/failed job")
+    sp.add_argument("--include-unknown-license", action="store_true",
+                    help="keep records with unknown licenses (internal use)")
     add_common(sp)
     sp.set_defaults(func=cmd_resume)
 
@@ -564,6 +585,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("benchmark",
                         help="run the local synthetic benchmark")
+    sp.add_argument("--gold", action="store_true",
+                    help="run the gold evaluation-set calibration report "
+                         "instead of the performance benchmark")
     sp.add_argument("--profile", default="standard",
                     choices=["standard", "fast", "strict"])
     sp.add_argument("--out", default=None, help="write JSON result to file")

@@ -32,11 +32,18 @@ class TokenBucket:
 
 
 class HostRateLimiter:
-    """Maintains one token bucket per host (keyed by hostname)."""
+    """Maintains one token bucket per host (keyed by hostname).
 
-    def __init__(self, rate: float, burst: int):
+    ``host_rates`` raises the rate for named hosts (never lowers it, so a
+    faster global setting stays in effect).
+    """
+
+    def __init__(self, rate: float, burst: int,
+                 host_rates: dict[str, float] | None = None):
         self.rate = rate
         self.burst = burst
+        self.host_rates = {k.lower(): float(v)
+                           for k, v in (host_rates or {}).items()}
         self._buckets: dict[str, TokenBucket] = {}
         self._lock = asyncio.Lock()
 
@@ -45,6 +52,8 @@ class HostRateLimiter:
         async with self._lock:
             bucket = self._buckets.get(host)
             if bucket is None:
-                bucket = TokenBucket(self.rate, self.burst)
+                rate = max(self.rate, self.host_rates.get(host, 0.0))
+                bucket = TokenBucket(rate, max(self.burst, int(rate))
+                                     if rate > self.rate else self.burst)
                 self._buckets[host] = bucket
         await bucket.acquire()

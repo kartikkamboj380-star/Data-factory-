@@ -7,19 +7,26 @@ import json
 
 import pytest
 
+from datafactory.extract.structuring import (
+    derive_topic_label,
+    estimate_difficulty,
+    structure_records,
+)
+from datafactory.quality.code_verify import (
+    check_python_syntax,
+    detect_code_language,
+    run_python_sandbox,
+    verify_code_record,
+)
+from datafactory.quality.policy import policy_from_config
 from datafactory.records import Record
-from datafactory.schemas import (validate_record,
-                                 validate_export_set, to_chat_messages,
-                                 to_instruction_io, known_record_types)
-from datafactory.quality.policy import (policy_from_config)
-from datafactory.quality.code_verify import (check_python_syntax,
-                                             detect_code_language,
-                                             run_python_sandbox,
-                                             verify_code_record)
-from datafactory.extract.structuring import (structure_records,
-                                             derive_topic_label,
-                                             estimate_difficulty)
-
+from datafactory.schemas import (
+    known_record_types,
+    to_chat_messages,
+    to_instruction_io,
+    validate_export_set,
+    validate_record,
+)
 
 # ---------------------------------------------------------- structuring
 TUTORIAL = """# Linked List Basics
@@ -252,8 +259,8 @@ def test_metrics_invariants(tmp_path):
 
 
 def test_metrics_reconcile_and_atomic_write(tmp_path):
-    from datafactory.report.metrics import Metrics
     from datafactory.export.writers import make_writer
+    from datafactory.report.metrics import Metrics
     out = tmp_path / "export"
     w = make_writer("jsonl", out, "data", 10_000_000)
     for i in range(7):
@@ -272,8 +279,9 @@ def test_metrics_reconcile_and_atomic_write(tmp_path):
 
 # ------------------------------------------------------ archive safety
 def test_tar_path_traversal_rejected(tmp_path):
-    import tarfile as tf_
     import io as io_
+    import tarfile as tf_
+
     from datafactory.collect.archive_safe import extract_tar_safe
     buf = io_.BytesIO()
     with tf_.open(fileobj=buf, mode="w:gz") as tf:
@@ -290,8 +298,9 @@ def test_tar_path_traversal_rejected(tmp_path):
 
 
 def test_tar_symlink_rejected(tmp_path):
-    import tarfile as tf_
     import io as io_
+    import tarfile as tf_
+
     from datafactory.collect.archive_safe import extract_tar_safe
     buf = io_.BytesIO()
     with tf_.open(fileobj=buf, mode="w:gz") as tf:
@@ -308,6 +317,7 @@ def test_tar_symlink_rejected(tmp_path):
 
 def test_download_stream_checksum_mismatch(tmp_path, local_site):
     import httpx
+
     from datafactory.collect.archive_safe import download_stream
 
     async def go():
@@ -323,8 +333,10 @@ def test_download_stream_checksum_mismatch(tmp_path, local_site):
 
 
 def test_download_stream_ok(tmp_path, local_site):
-    import httpx
     import asyncio
+
+    import httpx
+
     from datafactory.collect.archive_safe import download_stream
 
     async def go():
@@ -377,6 +389,7 @@ def test_benchmark_runs_and_counts_agree():
 # ------------------------------------------------------ retention
 def test_retention_deletes_stages_after_success(local_site, tmp_path):
     import asyncio
+
     from datafactory.agent.orchestrator import Orchestrator
     from datafactory.config import Config, NetworkConfig
     from datafactory.records import Stage
@@ -408,3 +421,137 @@ def test_retention_deletes_stages_after_success(local_site, tmp_path):
     # verified stage + export survive
     assert stage_dir(orch.workdir, Stage.VERIFIED).exists()
     assert (orch.workdir / "export").exists()
+
+
+README_META_TAIL = """# scikit-dimension
+
+scikit-dimension is a Python module for intrinsic dimension estimation
+built according to the scikit-learn API and distributed under the
+3-Clause BSD license for research and teaching purposes.
+
+### Installation
+
+Using pip:
+
+```bash
+pip install scikit-dimension
+```
+
+### Quick start
+
+Local and global estimators can be used in this way:
+
+```python
+import skdim
+import numpy as np
+
+data = np.zeros((1000, 10))
+danco = skdim.id.DANCo().fit(data)
+print(danco.dimension_)
+```
+
+### Citing and credits
+
+Please cite the paper whenever you use this module in your own work and
+list the authors in your bibliography for every published result.
+"""
+
+README_DEVELOPED_BY = """# Dominate
+
+`Dominate` is a Python library for creating and manipulating HTML
+documents using an elegant DOM API and a small readable surface.
+
+## Installation
+
+pip install dominate and start writing pages right away today.
+
+## Examples
+
+Build a page like this in a few lines of plain Python code:
+
+```python
+import dominate
+from dominate.tags import *
+
+doc = dominate.document(title='Demo')
+with doc:
+    p('Hello world')
+print(doc)
+```
+
+## Developed By
+
+This library was developed by the community contributors around the
+world who maintain it in their spare time for everyone to use freely.
+"""
+
+README_CONTAINED_NAME = """# Particle Swarm Optimization with Python
+
+Tiny experiments with particle swarm optimization written for teaching
+and quick hacking sessions on small problems in pure Python code.
+
+## Usage
+
+### particle swarm optimization - simple
+
+Once you have completed the installation, usage is similar to that of
+other common optimization frameworks and needs just a cost function:
+
+```python
+from pso import pso_simple
+from pso.cost_functions import sphere
+
+result = pso_simple(sphere, bounds=[(0, 1), (0, 1)])
+print(result)
+```
+"""
+
+
+def _structured(text, title, source_id):
+    rec = Record(text=text, title=title, source_provider="github",
+                 source_id=source_id,
+                 source_url=f"https://github.com/{source_id}").finalize()
+    return structure_records(rec, teaching=True, example_language="python")
+
+
+def test_meta_tail_heading_does_not_supply_the_topic():
+    out = _structured(README_META_TAIL, "scikit-dimension",
+                      "o/scikit-dimension")
+    assert out
+    assert all("Citing" not in (c.topic or "") for c in out)
+    assert any("intrinsic dimension" in (c.topic or "") for c in out)
+
+
+def test_developed_by_heading_does_not_supply_the_topic():
+    out = _structured(README_DEVELOPED_BY, "Dominate", "Knio/dominate")
+    assert out
+    assert all((c.topic or "").lower() != "developed by" for c in out)
+    assert any("HTML" in (c.topic or "") for c in out)
+
+
+def test_repo_name_with_a_tail_is_still_a_project_name_not_a_topic():
+    out = _structured(README_CONTAINED_NAME,
+                      "particle-swarm-optimization",
+                      "nathanrooy/particle-swarm-optimization")
+    assert out
+    for child in out:
+        assert (child.topic or "").lower() != \
+            "particle swarm optimization - simple"
+        assert (child.topic or "").lower() != \
+            "particle swarm optimization with python"
+    assert any("Tiny experiments" in (c.topic or "") for c in out)
+
+
+def test_topic_fallback_strips_markdown_links():
+    rec = Record(
+        text=("# Particle Swarm Optimization with Python\n\n"
+              "[Particle swarm optimization](https://example.org/wiki) "
+              "(PSO) is amazing and I created a series of tutorials that "
+              "cover the topic using Python in depth.\n"),
+        title="particle-swarm-optimization", source_provider="github",
+        source_id="o/particle-swarm-optimization",
+        source_url="https://github.com/o/particle-swarm-optimization"
+        ).finalize()
+    label = derive_topic_label(rec)
+    assert "http" not in label and "example.org" not in label
+    assert label.startswith("Particle swarm optimization")

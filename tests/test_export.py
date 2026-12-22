@@ -7,10 +7,11 @@ import json
 
 import pytest
 
-from datafactory.export.hf import write_hf_layout
+from datafactory.export.hf import SplitWriter, write_hf_layout
 from datafactory.export.manifest import build_manifest, write_manifest
 from datafactory.export.writers import HAS_PARQUET, export_records
 from datafactory.records import Record
+from datafactory.schemas import export_view
 
 
 def _records(n=30):
@@ -89,11 +90,21 @@ def test_manifest_and_hf(tmp_path):
     assert loaded["records"]["target_reached"] is False  # 10 records < 1MB
     assert loaded["licenses"] == {"CC-BY-1.0": 10}
 
-    hf = write_hf_layout(tmp_path / "hf", manifest,
-                         {"jsonl": [f["path"] for f in out["files"]["jsonl"]]})
+    splits = SplitWriter(tmp_path / "hf" / "data")
+    attributions = {}
+    for i, rec in enumerate(_records(10)):
+        splits.write("test" if i == 0 else "train", export_view(rec))
+        attributions[rec.source_url] = (rec.license, 1)
+    splits.close()
+    hf = write_hf_layout(tmp_path / "hf", manifest, splits, attributions)
     readme = (hf / "README.md").read_text()
-    assert "---" in readme and "dataset_name: demo" in readme
+    assert readme.startswith("---\npretty_name:")
+    assert "  - split: train\n    path: data/train-*.jsonl" in readme
     info = json.loads((hf / "dataset_info.json").read_text())
-    assert info["splits"]["train"]["num_examples"] == 10
-    splits = json.loads((hf / "splits.json").read_text())
-    assert "train" in splits
+    assert info["splits"]["train"]["num_examples"] == 9
+    split_index = json.loads((hf / "splits.json").read_text())
+    assert split_index["test"]["num_examples"] == 1
+    train = (hf / "data" / "train-00000.jsonl").read_text()
+    rows = [json.loads(line) for line in train.splitlines()]
+    assert len(rows) == 9 and isinstance(rows[0]["fields"], str)
+    assert (hf / "ATTRIBUTIONS.tsv").read_text().count("\n") >= 2

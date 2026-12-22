@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import time
-from typing import Iterable
+from collections.abc import Iterable
+from functools import lru_cache
 
 _SIZE_UNITS = {
     "b": 1,
@@ -26,7 +28,7 @@ _SIZE_UNITS = {
 }
 
 
-def parse_size(text: str | int | float) -> int:
+def parse_size(text: str | float) -> int:
     """Parse a human size string ('10 GB', '500MB', '1.5GiB', 1024) into bytes."""
     if isinstance(text, (int, float)):
         if text < 0:
@@ -50,7 +52,7 @@ def parse_size(text: str | int | float) -> int:
     return int(value * _SIZE_UNITS[unit])
 
 
-def human_size(n: int | float) -> str:
+def human_size(n: float) -> str:
     """Format bytes as a human readable string."""
     n = float(n)
     for unit, factor in (("PB", 1000**5), ("TB", 1000**4), ("GB", 1000**3),
@@ -58,6 +60,24 @@ def human_size(n: int | float) -> str:
         if abs(n) >= factor:
             return f"{n / factor:.2f} {unit}"
     return f"{int(n)} B"
+
+
+# words that say what kind of dataset is wanted, not what it is about
+GENERIC_TOPIC_WORDS = frozenset({
+    "all", "answer", "answers", "code", "coding", "developer", "developers",
+    "development", "education", "educational", "example", "examples", "from",
+    "language", "languages", "learn", "learning", "level", "levels",
+    "program", "programming", "qa", "question", "questions", "software",
+    "tutorial", "tutorials"})
+
+
+@lru_cache(maxsize=1024)
+def keyword_pattern(keyword: str) -> re.Pattern[str]:
+    """Match ``keyword`` at a word start ("function" matches "functions");
+    short keywords ("py", "go") only as whole words, never inside "copy".
+    """
+    end = r"(?![a-z0-9])" if len(keyword) <= 3 else ""
+    return re.compile(rf"(?<![a-z0-9]){re.escape(keyword.lower())}{end}")
 
 
 def sha256_bytes(data: bytes) -> str:

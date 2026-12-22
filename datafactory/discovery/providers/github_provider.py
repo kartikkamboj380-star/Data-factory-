@@ -22,12 +22,24 @@ import logging
 import os
 import shutil
 import tempfile
+from collections.abc import AsyncIterator
+from itertools import zip_longest
 from pathlib import Path
-from typing import AsyncIterator
+from urllib.parse import quote_plus
 
 from ...collect.archive_safe import download_stream, extract_tar_safe
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider, relevance_score, topic_keywords)
+from ...licensing import normalize_license
+from ...util import GENERIC_TOPIC_WORDS
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SearchFailed,
+    SourceProvider,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+    topic_terms,
+)
 
 log = logging.getLogger("datafactory.provider.github")
 
@@ -36,6 +48,49 @@ CODELOAD = "https://codeload.github.com"
 _ARCHIVE_SUFFIXES = {".py", ".md", ".rst", ".txt", ".js", ".ts", ".java",
                      ".cs", ".cpp", ".cc", ".c", ".h", ".go", ".rs", ".rb",
                      ".sql", ".ipynb", ".yaml", ".yml", ".json"}
+# programming language -> (search qualifier, word used in search terms)
+_LANGUAGES = {
+    "python": ("python", "python"), "javascript": ("javascript", "javascript"),
+    "typescript": ("typescript", "typescript"), "java": ("java", "java"),
+    "c#": ("csharp", "csharp"), "csharp": ("csharp", "csharp"),
+    "c++": ("cpp", "cpp"), "cpp": ("cpp", "cpp"), "go": ("go", "golang"),
+    "golang": ("go", "golang"), "rust": ("rust", "rust"),
+    "ruby": ("ruby", "ruby"), "php": ("php", "php"),
+    "swift": ("swift", "swift"), "kotlin": ("kotlin", "kotlin"),
+    "scala": ("scala", "scala")}
+
+
+def build_queries(topic: str, dataset_type: str = "general",
+                  language: str = "") -> list[str]:
+    """Search queries for ``topic``, favouring teaching material.
+
+    A programming-language topic is restricted to repositories written in
+    that language; otherwise the topic's own words must all match (language
+    aliases are not ANDed in: "python py django" matches almost nothing).
+    """
+    terms = topic_terms(topic)
+    language = (language or "").lower() or next(
+        (t for t in terms if t in _LANGUAGES), "")
+    if language in _LANGUAGES:
+        qualifier, word = _LANGUAGES[language]
+        extra = [t for t in terms if t not in (language, qualifier, word)
+                 and t not in GENERIC_TOPIC_WORDS][:3]
+        if extra:
+            subject = " ".join(extra)
+            return [(f"{subject} language:{qualifier} stars:>20 "
+                    "in:name,description,topics,readme"),
+                    f"{subject} tutorial language:{qualifier} stars:>10"]
+        if dataset_type == "technical_docs":
+            return [(f"documentation in:readme language:{qualifier} "
+                    "stars:>1000")]
+        return [(f"{word} tutorial in:name,description "
+                f"language:{qualifier} stars:>100"),
+                f"topic:{word}-tutorial stars:>20",
+                (f"learn {word} in:name,description "
+                f"language:{qualifier} stars:>100")]
+    if not terms:
+        return ["stars:>100"]
+    return [f"{' '.join(terms[:4])} in:name,description,readme stars:>5"]
 
 
 def _headers() -> dict[str, str]:
@@ -63,32 +118,38 @@ class GithubProvider(SourceProvider):
         concurrency = int(opts.get("concurrency", 4))
         fetch_archives = bool(opts.get("fetch_archives", False))
         archive_max_repos = int(opts.get("archive_max_repos", 0))
-        query = opts.get("query") or self._build_query(keywords)
+        queries = ([str(opts["query"])] if opts.get("query")
+                   else build_queries(ctx.topic, ctx.dataset_type,
+                                      str(opts.get("language", ""))))
 
-        results: list[dict] = []
-        page = 1
-        while len(results) < max_results and not ctx.should_stop():
-            url = (f"{API}/search/repositories?q={query}"
-                   f"&sort={sort}&order=desc&per_page={per_page}&page={page}")
-            res = await ctx.fetcher.fetch(url, headers=_headers(),
-                                          check_robots=False)
-            if not res.ok:
-                log.warning("github search failed: %s (status=%s)",
-                            res.error or "http", res.status)
-                break
+        ranked: list[list[dict]] = []
+        failures: list[SearchFailed] = []
+        for q in queries:
             try:
-                payload = json.loads(res.body)
-            except json.JSONDecodeError:
-                break
-            items = payload.get("items") or []
-            if not items:
-                break
-            results.extend(items)
-            if page * per_page >= int(payload.get("total_count", 0)):
-                break
-            page += 1
-            if page > 10:  # search API caps deep pagination at ~1000 results
-                break
+                ranked.append(await self._search(q, ctx, max_results,
+                                                 per_page, sort))
+            except SearchFailed as exc:
+                log.warning("%s", exc)
+                failures.append(exc)
+        if failures and not ranked:
+            raise failures[0]
+        # interleave so every query contributes, best matches first
+        merged: dict[str, dict] = {}
+        for repos in zip_longest(*ranked):
+            for repo in repos:
+                if repo is not None:
+                    merged.setdefault(str(repo.get("full_name", "")), repo)
+        results = list(merged.values())
+        if self._needs_license(ctx.config):
+            # their records could not be exported; skip fetching them
+            licensed = [r for r in results if normalize_license(
+                str((r.get("license") or {}).get("spdx_id") or ""))]
+            if len(licensed) < len(results):
+                log.info("github: skipped %d repositories without a "
+                         "recognised license (--include-unknown-license keeps "
+                         "them)", len(results) - len(licensed))
+            results = licensed
+        results = results[:max_results]
 
         log.info("github: %d repositories matched", len(results))
 
@@ -130,6 +191,44 @@ class GithubProvider(SourceProvider):
                                              keywords, max_results):
             yield item
 
+    async def _search(self, query: str, ctx: DiscoveryContext,
+                      max_results: int, per_page: int,
+                      sort: str) -> list[dict]:
+        results: list[dict] = []
+        page = 1
+        while len(results) < max_results and not ctx.should_stop():
+            url = (f"{API}/search/repositories?q={quote_plus(query)}"
+                   f"&sort={sort}&order=desc&per_page={per_page}&page={page}")
+            res = await ctx.fetcher.fetch(url, headers=_headers(),
+                                          check_robots=False)
+            if not res.ok:
+                if not results:
+                    raise SearchFailed(f"github search failed: "
+                                       f"{res.error or res.status}")
+                log.warning("github search failed: %s (status=%s)",
+                            res.error or "http", res.status)
+                break
+            try:
+                payload = json.loads(res.body)
+            except json.JSONDecodeError:
+                break
+            items = payload.get("items") or []
+            if not items:
+                break
+            results.extend(items)
+            if page * per_page >= int(payload.get("total_count", 0)):
+                break
+            page += 1
+            if page > 10:  # search API caps deep pagination at ~1000 results
+                break
+        return results
+
+    @staticmethod
+    def _needs_license(config) -> bool:
+        export = getattr(config, "export", None)
+        return (getattr(config, "quality_profile", "") == "strict"
+                or not getattr(export, "include_unknown_license", False))
+
     async def _readme_items(self, results: list[dict], ctx: DiscoveryContext,
                             opts: dict, concurrency: int,
                             keywords: list[str],
@@ -154,14 +253,9 @@ class GithubProvider(SourceProvider):
                     headers={**_headers(),
                              "Accept": "application/vnd.github.raw+json"},
                     check_robots=False)
-                if res.ok and res.body:
-                    body = res.body
-                else:
-                    # README missing: use repo description as a weak fallback
-                    desc = repo.get("description") or ""
-                    if not desc:
-                        return None
-                    body = desc.encode("utf-8")
+                if not (res.ok and res.body):
+                    return None     # a one-line description is not a lesson
+                body = res.body
                 license_info = (repo.get("license") or {}).get("spdx_id") or ""
                 if license_info == "NOASSERTION":
                     license_info = ""
@@ -307,12 +401,3 @@ class GithubProvider(SourceProvider):
                 },
             ))
         return items
-
-    @staticmethod
-    def _build_query(keywords: list[str]) -> str:
-        # Topic search first, keyword-in-name fallback; language filter left
-        # to the keywords so multi-language topics work.
-        if not keywords:
-            return "stars:>100"
-        terms = " ".join(f'"{k}"' if " " in k else k for k in keywords[:4])
-        return f"{terms} in:name,description,readme stars:>5"

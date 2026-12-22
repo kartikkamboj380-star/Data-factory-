@@ -35,7 +35,9 @@ from typing import Any
 
 from .util import now_iso, sha256_text
 
-SCHEMA_VERSION = "2.0"
+# 2.1 adds the per-dimension ``trust`` object to the export view (additive)
+SCHEMA_VERSION = "2.1"
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"2.0", "2.1"})
 
 
 class Stage(str, Enum):
@@ -117,7 +119,7 @@ class Record:
             basis = f"{self.source_url}\n{self.title}\n{self.text}"
         return sha256_text(basis)[:24]
 
-    def finalize(self) -> "Record":
+    def finalize(self) -> Record:
         if not self.id:
             self.id = self.compute_id()
         if not self.collected_at:
@@ -131,11 +133,15 @@ class Record:
         return d
 
     def to_json(self, include_text: bool = True) -> str:
-        return json.dumps(self.to_dict(include_text=include_text),
-                          ensure_ascii=False, separators=(",", ":"))
+        # json.dumps only reads the containers, so a shallow view suffices
+        # (asdict's deep copy was one of the hottest paths of a run)
+        d = {name: getattr(self, name) for name in _FIELD_NAMES}
+        if not include_text:
+            del d["text"]
+        return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Record":
+    def from_dict(cls, d: dict[str, Any]) -> Record:
         known = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in d.items() if k in known})
 
@@ -149,6 +155,9 @@ class Record:
             "status": status,
             "details": details[:500],
         })
+
+
+_FIELD_NAMES = tuple(f.name for f in dataclasses.fields(Record))
 
 
 def record_from_json(line: str) -> Record:

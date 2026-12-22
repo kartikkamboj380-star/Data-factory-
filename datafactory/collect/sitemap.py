@@ -8,7 +8,7 @@ from __future__ import annotations
 import gzip
 import io
 import logging
-from typing import Iterable
+from collections.abc import Iterable
 from urllib.parse import urljoin, urlparse
 from xml.etree import ElementTree as ET
 

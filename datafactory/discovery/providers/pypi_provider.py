@@ -15,30 +15,43 @@ import json
 import logging
 import random
 import re
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider, relevance_score, topic_keywords)
+from ...licensing import normalize_license
+from ..base import (
+    DiscoveryContext,
+    RawItem,
+    SourceProvider,
+    register_provider,
+    relevance_score,
+    topic_keywords,
+)
 
 log = logging.getLogger("datafactory.provider.pypi")
 
 SIMPLE_INDEX = "https://pypi.org/simple/"
-_LINK_RE = re.compile(rb'<a\s[^>]*>([^<]+)</a>', re.I)
+_LINK_RE = re.compile(rb'<a\s[^>]*>([^<]+)</a>', re.IGNORECASE)
 _MAX_INDEX_BYTES = 400 * 1024 * 1024  # safety cap while streaming the index
 
 
 def _pick_license(info: dict) -> str:
-    """Best-effort license from the PyPI JSON API fields/classifiers."""
-    for key in ("license_expression", "license"):
-        val = info.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()[:200]
+    """The license statement from the PyPI JSON API fields/classifiers.
+
+    Prefers the first candidate that names a recognised license (a free-text
+    ``license`` field must not hide a precise classifier); otherwise returns
+    the first statement as evidence (it will normalize to unknown).
+    """
+    candidates = [info.get("license_expression"), info.get("license")]
     for cls in info.get("classifiers") or []:
         if isinstance(cls, str) and cls.startswith("License ::"):
             # "License :: OSI Approved :: MIT License" -> "MIT License"
-            parts = [p.strip() for p in cls.split("::")]
-            return (parts[-1] if parts else cls)[:200]
-    return ""
+            candidates.append(cls.split("::")[-1])
+    statements = [c.strip() for c in candidates
+                  if isinstance(c, str) and c.strip()]
+    for statement in statements:
+        if normalize_license(statement):
+            return statement[:200]
+    return statements[0][:200] if statements else ""
 
 
 @register_provider("pypi")

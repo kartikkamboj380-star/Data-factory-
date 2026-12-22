@@ -33,6 +33,12 @@ class NetworkConfig:
     backoff_max: float = 30.0
     per_host_rps: float = 2.0            # per-host request rate limit
     per_host_burst: int = 4
+    # API hosts with documented limits well above polite-crawling rates
+    api_host_rps: dict[str, float] = field(default_factory=lambda: {
+        "api.github.com": 10.0, "pypi.org": 10.0})
+    rate_limit_max_wait: float = 60.0    # longer waits skip the host instead
+    circuit_breaker_failures: int = 5    # consecutive network errors per host
+    circuit_breaker_cooldown: float = 60.0
     max_response_bytes: int = 20 * 1024 * 1024
     respect_robots: bool = True
     verify_ssl: bool = True
@@ -80,10 +86,15 @@ class RetentionConfig:
 class QualityConfig:
     min_text_chars: int = 200
     max_text_chars: int = 200_000
+    # documents are cut at headings into chunks of at most this many
+    # characters (code blocks are never cut); smaller sections are merged or
+    # dropped below the minimum
+    chunk_max_chars: int = 4000
+    chunk_min_chars: int = 120
     min_word_count: int = 40
     max_boilerplate_ratio: float = 0.55
     near_dup_threshold: float = 0.85     # Jaccard similarity considered duplicate
-    minhash_num_perm: int = 64
+    minhash_num_perm: int = 128
     minhash_bands: int = 16
     corroboration_min_sources: int = 2   # independent sources to mark VERIFIED
     enable_contradiction_check: bool = True
@@ -94,6 +105,20 @@ class QualityConfig:
     # flag dangerous commands/code (chmod 777, shell=True, rm -rf /...);
     # flagged records cap at LIKELY and are quarantined in strict mode
     safety_flags: bool = True
+    # flag Python-2-only/stale constructs (print statement, xrange,
+    # urllib2, except E, v ...); flagged records cap at LIKELY and are
+    # quarantined in strict mode so legacy material is never silently
+    # presented as current training data
+    stale_content_check: bool = True
+    # When True, stale Python-2-only content is EXCLUDED from current
+    # Python training exports in ALL quality profiles (balanced included),
+    # not just strict.  Set include_legacy_python2=True to opt into a
+    # separate legacy-data export instead.
+    stale_content_exclude: bool = True
+    # Opt-in: allow stale Python-2 records into the current-Python export
+    # as a separate legacy-data stream.  Only meaningful when
+    # stale_content_exclude is True.
+    include_legacy_python2: bool = False
 
 
 @dataclass
@@ -105,6 +130,15 @@ class ExportConfig:
     hf_compatible: bool = True
     checksums: bool = True
     adapter_format: str = ""             # "" | chat | instruction_io
+    # records whose license is unknown or unrecognised are quarantined unless
+    # this is set (for internal use; they are marked redistributable=false)
+    include_unknown_license: bool = False
+    # grouped by source project, deterministic; used by the HF layout
+    split_ratios: list[float] = field(
+        default_factory=lambda: [0.9, 0.05, 0.05])   # train, validation, test
+    split_seed: int = 0
+    # target_reached means exported bytes >= target * (1 - tolerance)
+    target_tolerance: float = 0.03
     # hard cap: target_size limits FINAL exported bytes (default).  True
     # restores the old unbounded export (documented escape hatch).
     allow_overshoot: bool = False

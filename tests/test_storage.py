@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 from datafactory.records import Record, Stage
-from datafactory.storage import (DedupIndex, JobState, Phase, StageWriter,
-                                 iter_stage_records, stage_bytes,
-                                 stage_record_count, stage_stats)
+from datafactory.storage import (
+    DedupIndex,
+    JobState,
+    Phase,
+    StageWriter,
+    iter_stage_records,
+    stage_bytes,
+    stage_record_count,
+    stage_stats,
+)
 
 
 def _rec(i: int) -> Record:
@@ -46,12 +53,13 @@ def test_dedup_index_exact_and_near(tmp_path):
     idx.add_exact("k1", "rec1")
     assert idx.seen_exact("k1") == "rec1"
 
-    sig = [1, 2, 3, 4]
-    idx.set_signature("rec1", sig)
-    assert idx.get_signature("rec1") == sig
+    hashes = {1, 2, 3, 2**32 - 1}
+    idx.set_tokens("rec1", hashes)
+    assert set(idx.get_tokens("rec1")) == hashes
+    assert idx.get_tokens("zz") is None
     idx.add_bands(["b1", "b2"], "rec1")
-    assert idx.lookup_bands(["b1"]) == "rec1"
-    assert idx.lookup_bands(["zz"]) is None
+    assert idx.lookup_bands(["b1"]) == ["rec1"]
+    assert idx.lookup_bands(["zz"]) == []
     counts = idx.counts()
     assert counts["exact"] == 1
     idx.close()

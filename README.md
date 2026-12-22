@@ -20,6 +20,18 @@ correct, and nothing is padded to hit a quota.
 
 ---
 
+## What is new in v0.5 (merged PR #6 + #7, measured on one machine)
+
+| Area | Upgrade |
+|---|---|
+| **Curated reference collection (PR #7)** | `reference` / `reference_library` providers: license-checked manuals and tutorials (CPython, pytest, mypy, …) fetched from GitHub at pinned refs, round-robin across sources. RST conversion resolves hyperlink targets, inlines Sphinx `include`/`literalinclude`, keeps headerless table data rows, and strips directive markers inside table cells. Project-meta headings ("Citing and credits") and repo names no longer become record topics. |
+| **Stale-content gate (PR #6)** | Python-2-only constructs (`print` statement, `xrange`, `except E, v`, py2 modules) are *flagged*: capped at LIKELY, excluded from current-Python exports unless `include_legacy_python2` opts in — legacy material is never silently presented as current training data. |
+| **Gold evaluation calibration** | `datafactory benchmark --gold` runs a versioned, hand-labelled 36-case set across 14 gates and reports per-gate precision/recall/false-accepts/false-rejects. CI floors: 0 false accepts, P/R ≥ 0.9, verdict honesty (VERIFIED only with evidence). Measured: accuracy 1.000, 0 false accepts / 0 false rejects (see [docs/EVAL_CALIBRATION.md](docs/EVAL_CALIBRATION.md)). |
+| **Layered language gate** | Dependency-free word-profile detector first; seeded langdetect consulted only for language-code requests; script gate as honest fallback. NoDetector license (ND) licenses are no longer redistributable. An English request naming no language restricts to English; `languages: any` restores collect-everything. |
+| **Measured end-to-end speed** | Same 4000-doc corpus, 3-repeat median: main 42.19 s → **37.28 s (−11.6%)** while exporting **+54% more records** (effective records/s +75%) — with the extra quality gates running. Includes a fixed +50% integration pitfall (langdetect per record) and a Jaccard size-ratio early exit. [BENCHMARKS.md](BENCHMARKS.md) §0.2. |
+
+---
+
 ## What is new in v0.3 (any-subject planner, more real connectors, honest hardware)
 
 | Area | Upgrade |
@@ -32,7 +44,7 @@ correct, and nothing is padded to hit a quota.
 | **Quality semantics** | New `NOT_CHECKED` state, nested `source{provider,url,repository_or_dataset,license,retrieved_at}` and `quality{status,checks_passed,checks_failed,evidence,reason_codes}` in every exported record, plus `prompt`/`content` convenience fields. **Prompt-injection detection** (weighted multi-signal) quarantines instruction-embedding attempts while keeping genuine security *discussion*. |
 | **Hardware modes** | `datafactory doctor` / `--hardware auto|cpu|gpu` with measured CPU/RAM/disk/GPU detection (GPU only via a visible `nvidia-smi`), derived worker/batch/RAM/disk budgets with caps, graceful honest fallback when no GPU exists, and the hardware profile recorded in every manifest. |
 | **Run identity & reproducibility** | Every manifest carries `run_id`, engine version and git commit; a complete **effective-config sidecar** (`effective_config.json`) is saved with each run. Coverage (per-subtopic) and shortfall reports state *why* a target was missed with concrete next steps. |
-| **Optional curation extras** | Evaluated with measurements, integrated as opt-ins: **trafilatura** (preferred web extractor — 1.3 ms/doc vs 2.7 ms for the built-in, equal fixture quality), **DataTrove** adapter (optional — measured 0.122 s/10k docs vs 0.031 s for a plain loop, so *not* the default), **DuckDB** SQL analytics over exports, **datasketch** MinHash, pyarrow Parquet. Base install stays CPU-light. Extras: `web`, `hf`, `datatrove`, `duckdb`, `parquet`, `gpu`, `review`. |
+| **Optional curation extras** | Evaluated with measurements, integrated as opt-ins: **trafilatura** (preferred web extractor — 1.3 ms/doc vs 2.7 ms for the built-in, equal fixture quality), **DataTrove** adapter (optional — measured 0.122 s/10k docs vs 0.031 s for a plain loop, so *not* the default), **DuckDB** SQL analytics over exports, **datasketch** MinHash, pyarrow Parquet. Base install stays CPU-light. Extras: `web`, `datatrove`, `duckdb`, `parquet`, `treesitter`. |
 
 ---
 
@@ -51,14 +63,17 @@ correct, and nothing is padded to hit a quota.
 | **License hygiene** | SPDX normalization (exact ids, name forms, compound expressions, license-text fingerprints), family classification (permissive/copyleft/non-commercial/unknown), strict quarantine for unknown licenses, license report per export. |
 | **Secrets safety** | API keys/tokens/private keys found in content are redacted before export and flagged; `.env.example` documents every variable as a placeholder. |
 | **Storage** | retention policy deletes raw/intermediate stages after a successful export (`--keep-raw` / `--keep-intermediate` to override), content-addressed cache with hard budget + LRU eviction, `cleanup` command, disk-headroom guard before a run starts. |
-| **New CLI** | `inspect` (recount export files, schema-validate, storage by stage), `validate --input x.jsonl --strict`, `cleanup`, `benchmark --profile {standard,fast,strict}`, plus `--quality`, `--language hi,en`, `--region IN`, `--adapter chat|instruction_io` on `run`. |
+| **New CLI** | `inspect` (recount export files, schema-validate, storage by stage), `validate --input x.jsonl --strict`, `cleanup`, `benchmark --profile {standard,fast,strict}` and `benchmark --gold` (evaluation calibration), plus `--quality`, `--language hi,en`, `--region IN`, `--adapter chat|instruction_io` on `run`. |
 | **New provider** | `local` — offline collection from user-provided files/directories (include/exclude globs, size caps). |
 
 ---
 
 ## Installation
 
-Requires **Python ≥ 3.10** (tested on 3.11). CPU-only; no GPU needed.
+Requires **Python ≥ 3.10** (tested on 3.11). Everything runs on the CPU.
+**No stage uses a GPU**: `doctor` and the manifest only report one if present.
+Natural-language detection is built in (script ranges plus function-word
+profiles; see `datafactory/quality/language.py`) and needs no extra.
 
 ```bash
 git clone <repo-url> Data-factory-
@@ -75,18 +90,16 @@ Optional extras (kept separate so the base install stays CPU-light):
 ```bash
 pip install -e ".[web]"        # trafilatura extractor
 pip install -e ".[parquet]"    # pyarrow
-pip install -e ".[hf]"         # datasets library (provider works without it)
+pip install -e ".[treesitter]" # syntax checks for non-Python code
 pip install -e ".[datatrove]"  # optional DataTrove adapter (see note above)
 pip install -e ".[duckdb]"     # SQL analytics over exports
-pip install -e ".[gpu]"        # torch (only useful when a GPU is present)
-pip install -e ".[review]"     # detect-secrets for content review
 ```
 
 For development:
 
 ```bash
-pip install pytest pytest-asyncio
-pytest tests/ -q                     # 157 tests, no external network needed
+pip install -e ".[dev]"
+pytest tests/ -q                     # no external network needed
 ```
 
 ---
@@ -366,7 +379,7 @@ Layered: built-in defaults → `config/*.yaml` → environment
 | `quality.min_relevance` | `0.03` | topic-overlap floor |
 | `export.formats` | `[jsonl]` | jsonl/json/csv/txt/parquet |
 | `export.adapter_format` | `""` | `""` \| `chat` \| `instruction_io` |
-| `languages` / `region` | `""` | natural-language scope / regional context (e.g. `hi,en`, `IN`) |
+| `languages` / `region` | `""` | natural-language scope (`any` = every language; an English request naming none keeps English) / regional context (e.g. `hi,en`, `IN`) |
 | `record_types` | `[]` | restrict export record types (`qa`, `code`, …) |
 | `difficulty` | `""` | beginner/intermediate/advanced/expert focus |
 | `hardware_mode` / `max_ram_mb` | `auto` / `0` | hardware profile + RAM cap |
@@ -395,8 +408,8 @@ correctness gate for records.
 
 ## Kaggle / Colab usage
 
-Works CPU-only out of the box; on GPU machines the same commands auto-detect
-the hardware (`datafactory doctor` reports what it found, honestly).
+Works CPU-only out of the box; `datafactory doctor` reports the hardware it
+finds.  No stage uses a GPU yet, so a GPU machine runs no faster.
 
 ```bash
 # 1. install (Colab: prepend !, e.g. !git clone ...; Kaggle: same in a cell)

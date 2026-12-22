@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from ..util import now_iso
 
@@ -265,6 +266,23 @@ class JobState:
             self._conn.execute(
                 "INSERT OR IGNORE INTO processed(url, ts) VALUES (?,?)",
                 (url, now_iso()))
+            self._conn.commit()
+
+    def commit_items(self, processed: list[str],
+                     frontier_done: list[str]) -> None:
+        """Mark a batch of collected items done, in one transaction.
+
+        Call only after the items' records are durable: a URL marked here is
+        never collected again.
+        """
+        ts = now_iso()
+        with self._lock:
+            self._conn.executemany(
+                "UPDATE frontier SET status=?, updated_at=? WHERE url=?",
+                [(FrontierStatus.DONE, ts, url) for url in frontier_done])
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO processed(url, ts) VALUES (?,?)",
+                [(url, ts) for url in processed])
             self._conn.commit()
 
     def url_seen(self, url: str) -> bool:

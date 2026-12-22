@@ -1,5 +1,82 @@
 # Changelog
 
+## v0.5.0 (2026-12-22)
+
+Integration of PR #6 (speed/stale-content pass) and PR #7 (reference
+collection/RST fidelity) plus the follow-up engineering pass, measured on
+one machine (2 vCPU, 3.9 GB RAM, Python 3.11.2):
+
+- **End-to-end**: main 42.19 s -> **37.28 s** median (4000-doc corpus,
+  3 repeats) while exporting **+54% records** (4,707 -> 7,268) — effective
+  records/s **+75%** (111.6 -> 194.9).
+- **Gold evaluation set** (`quality/golden.py`, 36 labelled cases across 14
+  gates): per-gate precision/recall/false-accept/false-reject measurement;
+  measured accuracy 1.000 with 0 false accepts / 0 false rejects.
+  `datafactory benchmark --gold` writes the JSON report;
+  `tests/test_gold_eval.py` asserts CI floors (no false accepts anywhere,
+  P/R >= 0.9 per gate, verdict honesty).
+- **Stale-content gate** (from PR #6): Python-2-only constructs (print
+  statement, `xrange`, `except E, v`, py2 modules) flag records; flagged
+  records cap at LIKELY and are excluded from current-Python exports unless
+  `include_legacy_python2` is set.
+- **Layered language gate**: dependency-free word-profile detector first,
+  seeded langdetect only for language-code requests, script gate as honest
+  fallback (fixed a perf pitfall: langdetect ran per record for script-level
+  requests and cost +18 s per e2e run).
+
+### From PR #7 (`arena/1185c0c8-data-factory`, merged): reference collection, honest topics, RST fidelity
+
+**Curated reference collection, honest topics, RST fidelity, faster export.**
+
+### Added
+- `reference` / `reference_library` providers: license-checked curated
+  tutorials and manuals (CPython docs, pytest, mypy, …) fetched from
+  GitHub at a pinned ref, round-robin across sources so early budget stops
+  still cover every source. Source dicts accept `extended` (routes to
+  `reference_library`) and `batch` (files per round-robin batch).
+- Sphinx `.. include::` / `.. literalinclude::` targets are fetched and
+  inlined (literal includes become code blocks), so example lead-ins no
+  longer promise code that was silently dropped.
+- RST `.. _name: URL` hyperlink targets resolve bare (`documentation_`)
+  and backticked references to markdown links; the full accumulated
+  cross-file label map is passed to the converter.
+- Headerless RST tables keep their first data row as data (empty header
+  row); `list-table` honors `:header-rows:`; directive markers inside
+  table cells (`.. data::` in curses.ascii) are stripped.
+- Prompt-injection patterns cover citation/fine-tune instruction blocks.
+
+### Changed — behavior (migration notes)
+- **Language scope:** an ASCII English request that names no language now
+  restricts collection to English. Previously every language matched.
+  Explicit multi-language lists still work, and `languages: any` (or the
+  word "multilingual") restores collect-everything behavior.
+- **Licensing:** records under NoDerivatives licenses (e.g. CC-BY-ND) are
+  no longer treated as redistributable; when a known license is required
+  they are rejected (`license_no_derivatives`) instead of exported.
+- **Topics:** project-housekeeping headings ("Citing and credits",
+  "Developed By", …) and repository names (including a repo name with a
+  short tail, "particle swarm optimization - simple") no longer become
+  record topics; the label falls back to the document's first meaningful
+  sentence, markdown-link syntax stripped.
+- **Chunking:** a section (or a level-3 rule with subsections) up to
+  1.5×CHUNK_MAX stays one chunk, and chunks no longer end on orphan
+  headings/labels/lead-in colons — expect fewer, more complete records
+  and slightly larger median record size.
+- **Export:** dataset selection/byte budgeting moved to
+  `export/dataset.py` (hard byte-exact budget, curated share), reconciled
+  against the ledger on every run.
+
+### Fixed
+- Multi-line `replace::` substitution definitions resolve at every use.
+- `.. option::` / `.. envvar::` / `.. decorator::` / `.. coroutine::`
+  entries and repeated signature directives no longer leak or vanish.
+- Split-table rendering, nested-list chunk splits, generic-heading topics
+  ("Usage", "Functions" page-title topics) improved.
+
+### Known remaining defects
+See `docs/QUALITY_AUDIT.md` ("Minor defects") and
+`docs/FINAL_ENGINEERING_REPORT.md` (known remaining defects).
+
 ## 0.4.0 (2026-12-21)
 
 **Speed + data-quality upgrade: honest verification semantics, record-level

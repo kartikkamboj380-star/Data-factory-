@@ -33,11 +33,11 @@ NEUTRAL_TAGS = {"nav", "footer", "header", "aside", "menu", "menubar"}
 POSITIVE_HINTS = re.compile(
     r"(article|content|main|post|entry|body|docs?|documentation|tutorial|"
     r"guide|reference|manual|markdown|prose|text|story|lesson|example|"
-    r"answer|question|description)", re.I)
+    r"answer|question|description)", re.IGNORECASE)
 NEGATIVE_HINTS = re.compile(
     r"(comment|sidebar|side-bar|menu|nav|footer|header|banner|promo|advert|"
     r"share|social|related|recommend|popup|modal|cookie|subscribe|newsletter|"
-    r"breadcrumb|pagination|widget|toolbar|meta|copyright|license-note)", re.I)
+    r"breadcrumb|pagination|widget|toolbar|meta|copyright|license-note)", re.IGNORECASE)
 
 _TAG_BLOCK = {"p", "div", "section", "article", "li", "tr", "br", "h1", "h2",
               "h3", "h4", "h5", "h6", "pre", "blockquote", "table", "ul", "ol",
@@ -55,7 +55,7 @@ class HtmlExtraction:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
-def _try_trafilatura(html: str, url: str) -> "HtmlExtraction | None":
+def _try_trafilatura(html: str, url: str) -> HtmlExtraction | None:
     """Trafilatura path: markdown output incl. code blocks; None on any
     failure so the caller falls back to readability-lite."""
     if _trafilatura is None:  # pragma: no cover
@@ -205,7 +205,9 @@ def _render_text(node: Any) -> str:
     if name in ("p", "div", "section", "article", "li", "blockquote",
                 "figcaption", "td", "th", "dd", "dt"):
         inner = "".join(_render_text(c) for c in node.children)
-        prefix = "- " if name == "li" else ""
+        # a fence must start its own line to stay a code block
+        prefix = ("- " if name == "li"
+                  and not inner.strip().startswith("```") else "")
         return f"\n\n{prefix}{inner.strip()}\n\n" if inner.strip() else ""
     if name in ("h1", "h2", "h3", "h4", "h5", "h6"):
         level = int(name[1])
@@ -239,6 +241,10 @@ def _render_text(node: Any) -> str:
                     rows.append("|" + "---|" * len(cells))
         return "\n\n" + "\n".join(rows) + "\n\n" if rows else ""
     if name in ("ul", "ol"):
+        if node.find("pre"):
+            # flattening to one line per item would destroy the code
+            return "\n\n" + "".join(_render_text(c)
+                                    for c in node.children) + "\n\n"
         parts = []
         for i, li in enumerate(node.find_all("li", recursive=False), 1):
             t = li.get_text(" ", strip=True)
@@ -250,11 +256,27 @@ def _render_text(node: Any) -> str:
 
 
 _WS_RE = re.compile(r"[ \t\r\f\v]+")
-_NL_RE = re.compile(r"\n{3,}")
 
 
 def _collapse_whitespace(text: str) -> str:
+    """Normalize spacing outside code fences; code keeps its indentation."""
     text = text.replace("\r\n", "\n").replace("\xa0", " ")
-    lines = [_WS_RE.sub(" ", ln).rstrip() for ln in text.split("\n")]
-    text = "\n".join(lines)
-    return _NL_RE.sub("\n\n", text)
+    out: list[str] = []
+    in_code = False
+    blank = 0
+    for line in text.split("\n"):
+        fence = line.lstrip().startswith("```")
+        if not in_code:
+            line = _WS_RE.sub(" ", line).rstrip()
+            if fence:
+                line = line.lstrip()
+            blank = blank + 1 if not line else 0
+            if blank > 1:
+                continue
+        else:
+            line = line.rstrip()
+        if fence:
+            in_code = not in_code
+            blank = 0
+        out.append(line)
+    return "\n".join(out)

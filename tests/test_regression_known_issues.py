@@ -17,11 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 
-
 from datafactory.agent.orchestrator import Orchestrator
 from datafactory.clean import CleanPipeline
 from datafactory.config import Config, NetworkConfig, QualityConfig
-from datafactory.quality import Verifier, policy_from_config, admission_check
+from datafactory.quality import Verifier, admission_check, policy_from_config
 from datafactory.records import Record
 from datafactory.schemas import validate_record
 from datafactory.storage import DedupIndex
@@ -168,8 +167,8 @@ def test_r4_topic_label_not_the_user_prompt(tmp_path):
 # ------------------------------------------------- R5: truncated archives
 def test_r5_truncated_gzip_reported_not_raised(tmp_path):
     import gzip as _gzip
-    from datafactory.collect.archive_safe import (validate_gzip_stream,
-                                                  extract_tar_safe)
+
+    from datafactory.collect.archive_safe import extract_tar_safe, validate_gzip_stream
     payload = json.dumps({"ok": True, "pad": "x" * 5000}).encode()
     blob = _gzip.compress(payload)
     truncated = tmp_path / "t.tar.gz"
@@ -183,9 +182,9 @@ def test_r5_truncated_gzip_reported_not_raised(tmp_path):
 
 def test_r5_github_provider_falls_back_on_truncated_archive(tmp_path):
     """Truncated tarball -> clean fallback, no EOFError crash (local server)."""
-    import tarfile as _tarfile
-    import io as _io
     import http.server
+    import io as _io
+    import tarfile as _tarfile
     import threading
 
     payload = _io.BytesIO()
@@ -220,8 +219,7 @@ def test_r5_github_provider_falls_back_on_truncated_archive(tmp_path):
     try:
         from datafactory.collect.fetcher import AsyncFetcher
         from datafactory.discovery.base import DiscoveryContext
-        from datafactory.discovery.providers.github_provider import (
-            GithubProvider)
+        from datafactory.discovery.providers.github_provider import GithubProvider
 
         async def scenario():
             cfg = NetworkConfig(per_host_rps=1000, per_host_burst=50,
@@ -251,7 +249,9 @@ def test_r5_download_stream_rejects_truncated(tmp_path):
     import gzip as _gzip
     import http.server
     import threading
+
     import httpx
+
     from datafactory.collect.archive_safe import download_stream
     blob = _gzip.compress(b"payload" * 2000)
 
@@ -300,6 +300,8 @@ def _cfg(workdir: str, target: str = "50 MB", **kw) -> Config:
     cfg.monitor.write_jsonl_log = False
     cfg.export.formats = ["jsonl"]
     cfg.export.hf_compatible = False
+    # the local test site declares no license (excluded by default)
+    cfg.export.include_unknown_license = True
     cfg.retention.keep_raw = True
     cfg.retention.keep_intermediate = True
     cfg.provider_options = {
@@ -366,8 +368,8 @@ def test_r7_strict_policy_admission():
 def test_r7_strict_e2e_exports_only_verified(local_site, tmp_path):
     """Seed the verified stage with mixed verdicts; strict must export only
     VERIFIED records and quarantine the rest with reasons."""
-    from datafactory.storage import StageWriter, stage_dir
     from datafactory.records import Stage
+    from datafactory.storage import StageWriter, stage_dir
     cfg = _cfg(str(tmp_path / "wstrict"), site=local_site)
     cfg.quality_profile = "strict"
     orch = Orchestrator(cfg, "Create a Python programming dataset")
