@@ -206,7 +206,7 @@ def license_family(spdx: str) -> str:
     if s.startswith("CC0") or s == "Unlicense":
         return "public-domain"
     base = re.split(r"[-.]", s)[0].upper()
-    if base in _COPYLEFT:
+    if base in _COPYLEFT or s.startswith("CC-BY-SA"):    # share-alike
         return "copyleft"
     if s in KNOWN_SPDX:
         return "permissive"

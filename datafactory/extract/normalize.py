@@ -30,6 +30,14 @@ _RST_TYPES = ("text/x-rst", "text/prs.fallenstein.rst")
 _HTML_BODY_RE = re.compile(r"<(p|div|h[1-6]|article|pre)\b", re.I)
 
 
+def _unix_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _squash(text: str) -> str:
+    return "".join(re.findall(r"\w+", text.lower()))
+
+
 def _to_markdown(text: str, ctype: str,
                  labels: dict[str, str] | None = None,
                  substitutions: dict[str, str] | None = None) -> str:
@@ -61,6 +69,7 @@ def _base_record(item: RawItem) -> Record:
 
 _LICENSE_SOURCES = {"github": "repository_license_api",
                     "reference": "curated_source_list",
+                    "reference_library": "curated_source_list",
                     "pypi": "package_metadata", "npm": "package_metadata",
                     "huggingface": "dataset_card_metadata",
                     "local": "local_configuration"}
@@ -238,7 +247,7 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
         return records
 
     # ------------------------------------------------- plain text / markdown
-    text = body.decode("utf-8", "replace")
+    text = _unix_lines(body.decode("utf-8", "replace"))
     text = _FRONT_MATTER_RE.sub("", text, count=1)
     if is_markup:
         text = _to_markdown(text, ctype, item.meta.get("rst_labels"),
@@ -262,13 +271,12 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
 def _json_api_record(item: RawItem, fields: dict[str, Any],
                      topic: str) -> Record:
     rec = _base_record(item)
-    body_text = str(fields.get("body") or "")
-    parts = []
-    if fields.get("summary"):
-        parts.append(str(fields["summary"]).strip())
-    if body_text:
-        parts.append(body_text.strip())
-    rec.text = "\n\n".join(p for p in parts if p)
+    body_text = _unix_lines(str(fields.get("body") or "")).strip()
+    summary = _unix_lines(str(fields.get("summary") or "")).strip()
+    # descriptions often open with the summary; say it once
+    if summary and _squash(summary) in _squash(body_text[:2000]):
+        summary = ""
+    rec.text = "\n\n".join(p for p in (summary, body_text) if p)
     rec.title = str(fields.get("title") or rec.title)[:500]
     if fields.get("license") and not rec.license:
         rec.license = normalize_license(str(fields["license"]))[:200]

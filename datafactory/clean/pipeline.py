@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from ..config import QualityConfig
-from ..extract.structuring import structure_records
+from ..discovery.reference_sources import CURATED_PROVIDERS
+from ..extract.structuring import FENCE_TAGS, structure_records
 from ..quality.code_verify import scan_and_redact_secrets
 from ..quality.content_analysis import (danger_scan,
                                         is_navigation_or_marketing,
@@ -36,11 +37,6 @@ log = logging.getLogger("datafactory.clean")
 _LANGUAGE_REGISTRY = {"python": "pypi", "javascript": "npm",
                       "typescript": "npm", "rust": "crates",
                       "java": "maven", "c#": "nuget"}
-_FENCE_TAGS = {"python": ("python", "py", "pycon", "python3"),
-               "javascript": ("javascript", "js", "jsx"),
-               "typescript": ("typescript", "ts", "tsx"),
-               "rust": ("rust", "rs"), "java": ("java",),
-               "c#": ("csharp", "cs", "c#")}
 
 
 @dataclass
@@ -63,10 +59,13 @@ class CleanPipeline:
                  difficulty: str = "",
                  topic_language: str = "",
                  natural_languages: list[str] | None = None,
-                 teaching: bool = False):
+                 teaching: bool = False,
+                 example_language: str | None = None):
         self.cfg = cfg
-        # teaching datasets drop project housekeeping from READMEs
+        # teaching datasets drop project housekeeping from READMEs, and keep
+        # from them only code examples in example_language ("" = any)
         self.teaching = teaching
+        self.example_language = example_language
         # requested natural languages (ISO 639-1); empty = any
         self.natural_languages = {
             code.strip().lower().split("-")[0]
@@ -109,11 +108,12 @@ class CleanPipeline:
         language = self.topic_language
         if language not in _LANGUAGE_REGISTRY:
             return False
-        if rec.source_provider in ("reference", _LANGUAGE_REGISTRY[language]):
+        if (rec.source_provider in CURATED_PROVIDERS
+                or rec.source_provider == _LANGUAGE_REGISTRY[language]):
             return True
         if str(rec.extraction.get("repo_language", "")).lower() == language:
             return True
-        fences = _FENCE_TAGS.get(language, (language,))
+        fences = FENCE_TAGS.get(language, (language,))
         return any(f"```{tag}\n" in rec.text for tag in fences)
 
     def process_one(self, rec: Record, out: CleanResult | None = None) -> None:
@@ -178,10 +178,10 @@ class CleanPipeline:
 
         # 5) structure into typed children; dedup each on task content
         rec.quality_scores.update(res.scores)    # children inherit these
-        children = structure_records(rec,
-                                     chunk_max=self.cfg.chunk_max_chars,
-                                     chunk_min=self.cfg.chunk_min_chars,
-                                     teaching=self.teaching)
+        children = structure_records(
+            rec, chunk_max=self.cfg.chunk_max_chars,
+            chunk_min=self.cfg.chunk_min_chars, teaching=self.teaching,
+            example_language=self.example_language)
         for reason, n in rec.checks.get("dropped_sections", {}).items():
             out.add_stat(f"section_dropped:{reason}", n)
         if not children:

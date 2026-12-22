@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from ..discovery.reference_sources import CURATED_PROVIDERS
 from ..records import Record
 from ..util import sha256_text
 from .hf import SplitWriter
@@ -121,7 +122,7 @@ def _select(records: Iterable[Record], judge: _Judge, primary: ShardWriter,
         view, _reasons = judge(rec)
         if view is None:
             continue
-        curated = rec.source_provider == "reference"
+        curated = rec.source_provider in CURATED_PROVIDERS
         group = group_key(rec)       # curated: one group per document
         candidates.append((per_group[group], position,
                            primary.size_of(rec, view), curated))

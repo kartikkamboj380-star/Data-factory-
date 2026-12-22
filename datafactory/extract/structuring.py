@@ -22,10 +22,15 @@ from __future__ import annotations
 
 import logging
 import re
+from ast import (AnnAssign, Assign, AsyncFunctionDef, AugAssign, BinOp, Call,
+                 ClassDef, Compare, For, FunctionDef, If, Import, ImportFrom,
+                 Load, Name, Return, Try, While, With, parse as parse_python,
+                 walk)
 from collections import Counter
 from dataclasses import replace
 from typing import Any
 
+from ..discovery.reference_sources import CURATED_PROVIDERS
 from ..records import Record
 from .chunking import (CHUNK_MAX_CHARS, CHUNK_MIN_CHARS, Block, Section,
                        is_boilerplate_path, is_link_list, split_blocks,
@@ -48,8 +53,10 @@ MAX_INSTRUCTION_CHARS = 600
 
 # In README-style sources (not curated references or local files), teaching
 # datasets skip project housekeeping: setup sections, the "this library is..."
-# introduction and questions that only make sense on their own page.
-_CONTEXT_SOURCES = frozenset({"reference", "local"})
+# introduction and questions that only make sense on their own page.  For
+# programming topics they keep only material that shows code in the topic's
+# language: the rest of a README is mostly about the project.
+_CONTEXT_SOURCES = CURATED_PROVIDERS | {"local"}
 _SETUP_HEADING_RE = re.compile(
     r"\b(install(ation|ing|s)?|requirements?|dependenc(y|ies)|prerequisites|"
     r"set ?up|setting up)\b|^\W*environments?\W*$", re.I)
@@ -62,6 +69,23 @@ _SELF_DESCRIPTION_RE = re.compile(
 _ANAPHORIC_RE = re.compile(r"\b(this|these|it)\b", re.I)
 _SHELL_TAGS = frozenset({"bash", "sh", "shell", "console", "zsh", "batch",
                          "bat", "powershell", "ps1", "cmd", "shell-session"})
+# fences that hold program output, logs or diagrams rather than code
+_OUTPUT_TAGS = frozenset({"text", "txt", "none", "output", "plain",
+                          "plaintext", "log", "logs", "mermaid", "diagram",
+                          "ascii"})
+_CODE_NODES = (AnnAssign, Assign, AsyncFunctionDef, AugAssign, BinOp, Call,
+               ClassDef, Compare, For, FunctionDef, If, Import, ImportFrom,
+               Return, Try, While, With)
+MAX_OUTPUT_CHARS = 2000
+# fence tags naming a topic language (for other languages: the name itself)
+FENCE_TAGS = {
+    "python": ("python", "py", "pycon", "python3", "py3", "ipython"),
+    "javascript": ("javascript", "js", "jsx", "node", "mjs"),
+    "typescript": ("typescript", "ts", "tsx"),
+    "rust": ("rust", "rs"), "java": ("java",),
+    "c#": ("csharp", "cs", "c#"), "c++": ("cpp", "c++", "cxx", "cc"),
+    "go": ("go", "golang"),
+}
 
 
 def derive_topic_label(rec: Record, max_len: int = 80) -> str:
@@ -135,10 +159,86 @@ def _clean_instruction(text: str) -> str:
     return text[:MAX_INSTRUCTION_CHARS].strip()
 
 
+def is_program_code(lang: str, code: str) -> bool:
+    """Whether a fenced block is code rather than output, a diagram or
+    prose fenced for layout (untagged blocks need content evidence)."""
+    lang = (lang or "").strip().lower()
+    if lang:
+        return lang not in _OUTPUT_TAGS
+    from ..quality.code_verify import python_sources
+    from ..quality.content_analysis import detect_code_language
+    if detect_code_language(code)[0]:
+        return True
+    try:
+        tree = parse_python("\n".join(python_sources(code)))
+    except (SyntaxError, ValueError):
+        return False
+    return any(isinstance(node, _CODE_NODES) for node in walk(tree))
+
+
+def shows_code(text: str, language: str = "") -> bool:
+    """Whether ``text`` has a fenced program code block in ``language``
+    (any language but shell commands when ``language`` is empty)."""
+    from ..quality.content_analysis import detect_code_language
+    wanted = FENCE_TAGS.get(language, (language,)) if language else ()
+    for section in split_sections(text):
+        for block in section.blocks:
+            if (block.kind != "code" or len(block.code.strip()) < 20
+                    or not is_program_code(block.lang, block.code)):
+                continue
+            lang = (block.lang or detect_code_language(block.code)[0]).lower()
+            if not lang and language == "python":
+                lang = "python"     # is_program_code parsed it as Python
+            if lang in wanted if wanted else lang not in _SHELL_TAGS:
+                return True
+    return False
+
+
+def _shows_usage(child: Record, language: str) -> bool:
+    """A README record worth teaching from: it shows code in ``language``
+    with some context (a bare code block has none)."""
+    if child.record_type == "code":
+        return False
+    if child.record_type == "coding_qa":
+        code_language = str(child.fields.get("code_language", "")).lower()
+        if not language:
+            return code_language not in _SHELL_TAGS
+        return code_language in FENCE_TAGS.get(language, (language,))
+    return shows_code(child.text, language)
+
+
 def _qualifies(block: Block) -> bool:
     """A code block substantial enough to be a record of its own."""
     return (block.kind == "code" and len(block.code.strip()) >= MIN_CODE_CHARS
-            and block.code.strip("\n").count("\n") + 1 >= MIN_CODE_LINES)
+            and block.code.strip("\n").count("\n") + 1 >= MIN_CODE_LINES
+            and is_program_code(block.lang, block.code))
+
+
+def _python_names(code: str) -> tuple[set[str], set[str]]:
+    """Functions and classes a Python snippet defines, and names it uses."""
+    from ..quality.code_verify import python_sources
+    try:
+        tree = parse_python("\n".join(python_sources(code)))
+    except (SyntaxError, ValueError):
+        return set(), set()
+    nodes = list(walk(tree))
+    defined = {n.name for n in nodes if isinstance(
+        n, (FunctionDef, AsyncFunctionDef, ClassDef))}
+    used = {n.id for n in nodes
+            if isinstance(n, Name) and isinstance(n.ctx, Load)}
+    return defined, used
+
+
+def _depends_on_earlier(codes: list[Block]) -> bool:
+    """Whether a later example needs a function or class that only an
+    earlier one defines (splitting them would lose that context)."""
+    earlier: set[str] = set()
+    for code in codes:
+        defined, used = _python_names(code.code)
+        if earlier & (used - defined):
+            return True
+        earlier |= defined
+    return False
 
 
 def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
@@ -146,18 +246,30 @@ def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
 
     The paragraph before a block is its instruction, the one after it the
     explanation (a single paragraph between two blocks introduces the second
-    one).  Returns None when other substantial prose would be lost; the
-    section is then kept whole, code in context.
+    one); output shown right after a block starts its explanation.  Returns
+    None when other substantial content would be lost; the section is then
+    kept whole, code in context.
     """
     gaps: list[list[str]] = [[]]
     codes: list[Block] = []
+    outputs: list[list[str]] = []
+    unused: list[str] = []
     for block in section.blocks:
         if _qualifies(block):
             codes.append(block)
             gaps.append([])
+            outputs.append([])
         elif block.kind == "prose":
             gaps[-1].append(block.text)
-    unused: list[str] = []
+        elif (codes and not gaps[-1]
+                and not is_program_code(block.lang, block.code)
+                and sum(map(len, outputs[-1])) + len(block.text)
+                <= MAX_OUTPUT_CHARS):
+            outputs[-1].append(block.text)
+        else:           # short snippets and stray output
+            unused.append(block.text)
+    if _depends_on_earlier(codes):
+        return None
     examples = []
     for i, code in enumerate(codes):
         before, after = gaps[i], gaps[i + 1]
@@ -173,6 +285,9 @@ def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
                 unused.append(after[0])
                 explanation = ""
         unused += after[1:] if is_last else after[1:-1]
+        if outputs[i]:
+            explanation = "\n\n".join(
+                ["Output:", *outputs[i], explanation]).strip()
         examples.append((instruction, code, explanation))
     if any(len(p.strip()) >= MIN_LOST_PROSE_CHARS for p in unused):
         return None
@@ -284,7 +399,8 @@ def _is_housekeeping(section: Section, preamble: bool) -> bool:
 def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
                       chunk_max: int = CHUNK_MAX_CHARS,
                       chunk_min: int = CHUNK_MIN_CHARS,
-                      teaching: bool = False) -> list[Record]:
+                      teaching: bool = False,
+                      example_language: str | None = None) -> list[Record]:
     """Expand a cleaned document record into typed structured records.
 
     Question headings become QA records, code sections become code records
@@ -294,7 +410,8 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
     ``rec.checks["dropped_sections"]``).  Never raises; provenance, license
     and quality metadata are inherited.  With ``teaching``, README-style
     sources also lose setup notes, self-descriptions and context-free
-    questions.
+    questions; with an ``example_language`` (``""``: any) they keep only
+    records that show code in it.
     """
     from ..quality.content_analysis import classify_difficulty, trim_incomplete
     text = rec.text or ""
@@ -312,6 +429,7 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
 
     base_topic = derive_topic_label(rec)
     readme = teaching and rec.source_provider not in _CONTEXT_SOURCES
+    need_code = readme and example_language is not None
     # the introduction of a multi-section document: everything before H2
     preamble_end = next((i for i, s in enumerate(sections) if s.level >= 2),
                         0)
@@ -388,10 +506,17 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
              and len(text) <= chunk_max and not is_link_list(text))
     if not whole:
         flush_prose()
+        if need_code:
+            kept = [c for c in children if _shows_usage(c, example_language)]
+            dropped["readme_without_code"] += len(children) - len(kept)
+            children = kept
         if dropped := +dropped:
             rec.checks["dropped_sections"] = dict(dropped)
         if children or dropped:
             return children
+    if need_code and not shows_code(text, example_language):
+        rec.checks["dropped_sections"] = {"readme_without_code": 1}
+        return []
     if rec.record_type == "document" and len(text) >= min_prose:
         rec.record_type = "docs_chunk"
         if not rec.topic or rec.topic == (rec.extraction or {}).get("prompt"):

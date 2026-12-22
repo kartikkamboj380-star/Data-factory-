@@ -49,6 +49,9 @@ def test_license_text_is_detected():
     ("MIT", "permissive"),
     ("CC0-1.0", "public-domain"),
     ("GPL-3.0-only", "copyleft"),
+    ("CC-BY-SA-4.0", "copyleft"),             # share-alike
+    ("CC-BY-4.0", "permissive"),
+    ("CC-BY-NC-SA-4.0", "non-commercial"),
     ("CC-BY-NC-4.0", "non-commercial"),
     ("", "unknown"),
     ("GPL-2.0-only OR MIT", "permissive"),    # the user may pick MIT

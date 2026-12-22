@@ -2,16 +2,23 @@
 
 Lists the configured files through the GitHub contents API (pinned ref),
 fetches them (without a token from raw.githubusercontent.com, which does not
-use the 60 requests/hour unauthenticated API quota) and resolves reStructuredText cross-references across the whole
-collection, so "see :ref:`tut-match`" names the section it points to.
+use the 60 requests/hour unauthenticated API quota) and resolves
+reStructuredText cross-references across the collection, so "see
+:ref:`tut-match`" names the section it points to.  Files are yielded one
+source in turn, so a byte budget that stops collection early still leaves
+every source represented.
+
+``reference_library`` collects the sources marked ``extended`` in batches.
 Sources live in :mod:`datafactory.discovery.reference_sources`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
+import posixpath
 import re
 from collections.abc import AsyncIterator
 from typing import Any
@@ -26,7 +33,10 @@ log = logging.getLogger("datafactory.provider.reference")
 RAW = "https://raw.githubusercontent.com"
 _SUFFIXES = (".md", ".rst")
 _MAX_FILE_BYTES = 400_000
+_MAX_INCLUDES, _MAX_INCLUDE_BYTES = 60, 100_000
 _REF_TARGET_RE = re.compile(r":ref:`(?:[^`<]*<)?([^`<>]+?)>?`")
+# GitBook-style includes of program files
+_INCLUDE_RE = re.compile(rb'\{%\s*include\s+"([^"\n]+)"\s*%\}')
 
 
 @register_provider("reference")
@@ -35,19 +45,29 @@ class ReferenceProvider(SourceProvider):
     description = ("curated, license-checked tutorials and guides for the "
                    "topic (e.g. the official Python tutorial and HOWTOs)")
     tags = {"api", "docs", "reference"}
+    extended = False
 
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[RawItem]:
-        sources = matching_sources(ctx.topic,
-                                   str(ctx.options.get("language", "")),
-                                   ctx.options.get("sources"))
+        sources = [s for s in matching_sources(
+            ctx.topic, str(ctx.options.get("language", "")),
+            ctx.options.get("sources"))
+            if bool(s.get("extended")) == self.extended]
         if not sources:
-            log.info("reference: no curated sources for topic %r", ctx.topic)
+            log.info("%s: no curated sources for topic %r", self.name,
+                     ctx.topic)
             return
-        for source in sources:
-            if ctx.should_stop():
-                return
-            async for item in self._source_items(source, ctx):
-                yield item
+        streams = [self._source_items(s, ctx) for s in sources]
+        try:
+            active = list(streams)
+            while active and not ctx.should_stop():
+                for stream in list(active):
+                    try:
+                        yield await anext(stream)
+                    except StopAsyncIteration:
+                        active.remove(stream)
+        finally:
+            for stream in streams:
+                await stream.aclose()
 
     async def _source_items(self, source: dict[str, Any],
                             ctx: DiscoveryContext) -> AsyncIterator[RawItem]:
@@ -63,37 +83,63 @@ class ReferenceProvider(SourceProvider):
                 if ctx.should_stop():
                     return path, b""
                 res = await self._fetch_file(repo, ref, path, ctx)
-            if not res.ok:
-                log.warning("reference: %s/%s not fetched (status=%s)",
-                            repo, path, res.status)
-                return path, b""
+                if not res.ok:
+                    log.warning("%s: %s/%s not fetched (status=%s)",
+                                self.name, repo, path, res.status)
+                    return path, b""
+                if path.endswith(".md") and _INCLUDE_RE.search(res.body):
+                    return path, await self._resolve_includes(
+                        repo, ref, path, res.body, ctx)
             return path, res.body
 
-        files = [(p, body) for p, body in
-                 await asyncio.gather(*(fetch(p) for p in paths)) if body]
         labels: dict[str, str] = {}
-        for path, body in files:
-            if path.endswith(".rst"):
-                labels.update(rst_labels(body.decode("utf-8", "replace")))
-        for path, body in files:
-            text = body.decode("utf-8", "replace")
-            targets = {t.strip().lower() for t in _REF_TARGET_RE.findall(text)}
-            yield RawItem(
-                url=f"https://github.com/{repo}/blob/{ref}/{path}",
-                provider=self.name, body=body,
-                content_type=("text/x-rst" if path.endswith(".rst")
-                              else "text/markdown"),
-                meta={
-                    "source_id": repo,
-                    "path": path,
-                    "license": str(source.get("license", "")),
-                    "license_url": str(source.get("license_url", "")),
-                    "rst_labels": {t: labels[t] for t in targets
-                                   if t in labels},
-                    "rst_substitutions":
-                        dict(source.get("substitutions", {})),
-                })
-        log.info("reference: %s: %d files", repo, len(files))
+        batch = int(source.get("batch") or 0) or len(paths) or 1
+        total = 0
+        for start in range(0, len(paths), batch):
+            if ctx.should_stop():
+                break
+            files = [(p, body) for p, body in await asyncio.gather(
+                *(fetch(p) for p in paths[start:start + batch])) if body]
+            for path, body in files:
+                if path.endswith(".rst"):
+                    labels.update(rst_labels(body.decode("utf-8", "replace")))
+            for path, body in files:
+                total += 1
+                yield self._item(source, repo, ref, path, body, labels)
+        log.info("%s: %s: %d files", self.name, repo, total)
+
+    def _item(self, source: dict[str, Any], repo: str, ref: str, path: str,
+              body: bytes, labels: dict[str, str]) -> RawItem:
+        text = body.decode("utf-8", "replace")
+        targets = {t.strip().lower() for t in _REF_TARGET_RE.findall(text)}
+        return RawItem(
+            url=f"https://github.com/{repo}/blob/{ref}/{path}",
+            provider=self.name, body=body,
+            content_type=("text/x-rst" if path.endswith(".rst")
+                          else "text/markdown"),
+            meta={
+                "source_id": repo,
+                "path": path,
+                "license": str(source.get("license", "")),
+                "license_url": str(source.get("license_url", "")),
+                "rst_labels": {t: labels[t] for t in targets if t in labels},
+                "rst_substitutions": dict(source.get("substitutions", {})),
+            })
+
+    async def _resolve_includes(self, repo: str, ref: str, path: str,
+                                body: bytes, ctx: DiscoveryContext) -> bytes:
+        """Replace ``{% include "file" %}`` with the file's (escaped) text."""
+        files: dict[bytes, bytes] = {}
+        for target in _INCLUDE_RE.findall(body)[:_MAX_INCLUDES]:
+            name = posixpath.normpath(posixpath.join(
+                posixpath.dirname(path), target.decode("utf-8", "replace")))
+            if target in files or name.startswith(("..", "/")):
+                continue
+            res = await self._fetch_file(repo, ref, name, ctx)
+            if res.ok and len(res.body) <= _MAX_INCLUDE_BYTES:
+                files[target] = html.escape(
+                    res.body.decode("utf-8", "replace"), quote=False).encode()
+        return _INCLUDE_RE.sub(lambda m: files.get(m.group(1), b""), body)
 
     async def _fetch_file(self, repo: str, ref: str, path: str,
                           ctx: DiscoveryContext) -> Any:
@@ -133,4 +179,11 @@ class ReferenceProvider(SourceProvider):
                 if e.get("type") == "file" and e["name"].endswith(_SUFFIXES)
                 and e["name"] not in excluded
                 and int(e.get("size", 0)) <= _MAX_FILE_BYTES)
-        return out
+        return list(dict.fromkeys(out))
+
+
+@register_provider("reference_library")
+class ReferenceLibraryProvider(ReferenceProvider):
+    description = ("extended curated reference manuals (e.g. the Python "
+                   "library and language references)")
+    extended = True

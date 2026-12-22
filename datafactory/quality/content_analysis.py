@@ -29,6 +29,7 @@ GENERIC_HEADINGS = {
     "index", "home", "readme", "about", "requirements", "license",
     "contributing", "changelog", "table of contents", "api", "faq",
     "navigation", "menu", "search", "documentation index", "setup",
+    "pros", "cons", "decision", "definition",
 }
 
 # ------------------------------------------------------- code-language hints

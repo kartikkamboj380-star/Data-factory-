@@ -50,7 +50,18 @@ _BOILERPLATE_HEADINGS = frozenset({
     # credits and purchase links
     "buy the book", "developed by", "get the book", "maintained by",
     "maintainers", "order the book",
+    # history, references and adverts for other titles
+    "footnotes", "history", "more books", "other books",
+    "other books by the author", "other books by the authors", "references",
+    "revision history", "revision history and acknowledgements",
+    "you may also like",
 })
+# changelog entries: "1.2.0 (2016-12-30)", "[2.0] - 2021-01-02", "v3.1.4"
+_VERSION_HEADING_RE = re.compile(
+    r"^\[?(?:version\s+)?v?\d+\.\d+[\w.]*\]?\s*(?:[-–—:(]\s*)?"
+    r"\d{4}-\d{2}-\d{2}\)?$|^v\d+\.\d+(?:\.\d+)*$", re.I)
+# "2.2.1 Definition", "3. Loops": section numbers are not part of the title
+_SECTION_NUMBER_RE = re.compile(r"^(?:\d+(?:\.\d+)+\.?|\d+\.)\s+")
 
 
 @dataclass
@@ -83,7 +94,8 @@ class Section:
 def _plain_heading(title: str) -> str:
     title = re.sub(r"<[^>]+>", "", title)
     title = re.sub(r"!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", title)
-    return re.sub(r"[*_`]{1,3}", "", title).strip()
+    title = re.sub(r"[*_`]{1,3}", "", title).strip()
+    return _SECTION_NUMBER_RE.sub("", title)
 
 
 def split_sections(text: str) -> list[Section]:
@@ -144,7 +156,8 @@ def split_sections(text: str) -> list[Section]:
 def is_boilerplate_path(path: tuple[str, ...]) -> bool:
     """True when the section or one of its parents is project housekeeping."""
     return any(" ".join(re.findall(r"\w+", title.lower()))
-               in _BOILERPLATE_HEADINGS for title in path)
+               in _BOILERPLATE_HEADINGS
+               or _VERSION_HEADING_RE.match(title) for title in path)
 
 
 def is_link_list(text: str) -> bool:

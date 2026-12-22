@@ -356,6 +356,9 @@ class Orchestrator:
         self._rejected_writer = StageWriter(
             self.workdir / "stages" / "rejected", shard)
         if self._pipeline is None:
+            teaching = (self.plan.dataset_type != "technical_docs"
+                        and not _SETUP_TOPIC_RE.search(self.plan.topic or ""))
+            language = getattr(self.plan, "language", "")
             self._pipeline = CleanPipeline(
                 cfg.quality,
                 DedupIndex(self.workdir / "dedup.sqlite", autocommit=False),
@@ -364,12 +367,14 @@ class Orchestrator:
                 min_relevance=cfg.quality.min_relevance,
                 record_types=getattr(self.plan, "record_types", []),
                 difficulty=getattr(self.plan, "difficulty", ""),
-                topic_language=getattr(self.plan, "language", ""),
+                topic_language=language,
                 natural_languages=(getattr(self.plan, "languages", "")
                                    or "").split(","),
-                teaching=(self.plan.dataset_type != "technical_docs"
-                          and not _SETUP_TOPIC_RE.search(self.plan.topic
-                                                         or "")))
+                teaching=teaching,
+                # programming datasets: READMEs contribute code examples
+                example_language=(language if teaching and (
+                    language or self.plan.dataset_type == "programming")
+                    else None))
         if self._verifier is None:
             self._verifier = Verifier(cfg.quality,
                                       self.workdir / "verification.sqlite")

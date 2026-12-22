@@ -283,8 +283,11 @@ def parse_instruction(instruction: str,
         elif language in ("javascript", "typescript", "node", "react"):
             prefs = ["npm", "github", "docs", "web"]
         base_list = _ordered(base_list, prefs)
-    if matching_sources(topic, language):
+    curated = matching_sources(topic, language)
+    if curated:
         base_list = _ordered(base_list, ["reference"])
+        if any(s.get("extended") for s in curated):
+            base_list.append("reference_library")
     if re.search(r"(?i)common\s*crawl|web\s*archive", text):
         base_list.insert(0, "commoncrawl")
     if re.search(r"(?i)hugging\s*face|open[- ]source datasets", text):
@@ -300,20 +303,23 @@ def parse_instruction(instruction: str,
     weights = {"pypi": 1.5, "npm": 1.5, "crates": 1.5, "nuget": 1.5,
                "maven": 1.5, "github": 1.5, "gitlab": 1.0, "huggingface": 1.0,
                "docs": 1.0, "web": 1.0, "commoncrawl": 1.0, "local": 1.0,
-               "reference": 1.0}
+               "reference": 1.0, "reference_library": 1.0}
     wsum = sum(weights.get(n, 1.0) for n in base_list) or 1.0
     providers: list[ProviderPlan] = []
     budget_allocation: dict[str, int] = {}
-    # collection tiers: curated references first, package registries last
-    # unless packages/APIs were asked for (they pick packages by name, so a
-    # learning dataset built from them fills up with install notes)
+    # collection tiers: curated references first, then search providers, then
+    # long reference manuals, and package registries last unless packages or
+    # APIs were asked for (they pick packages by name, so a learning dataset
+    # built from them fills up with install notes).  Each tier runs only
+    # while the byte target is not met.
     packages_wanted = (dataset_type == "technical_docs"
                        or bool(_PACKAGES_WANTED_RE.search(text)))
     for name in base_list:
         share = int(global_budget * weights.get(name, 1.0) / wsum)
         budget_allocation[name] = share
         tier = (0 if name == "reference" else
-                2 if name in _REGISTRY_LANGUAGES and not packages_wanted
+                2 if name == "reference_library" else
+                3 if name in _REGISTRY_LANGUAGES and not packages_wanted
                 else 1)
         providers.append(ProviderPlan(
             name=name, options={"budget_bytes": share, "tier": tier,
@@ -420,6 +426,7 @@ def _rationale(provider: str, dataset_type: str, language: str) -> str:
         "commoncrawl": "large web archive (CDX + WARC) for scale",
         "local": "user-provided local files (offline)",
         "reference": "curated, license-checked official tutorials and guides",
+        "reference_library": "curated reference manuals, to fill what is left",
     }
     return reasons.get(provider, "")
 

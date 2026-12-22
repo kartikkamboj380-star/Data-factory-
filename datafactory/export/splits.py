@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 
+from ..discovery.reference_sources import CURATED_PROVIDERS
 from ..records import Record
 
 SPLITS = ("train", "validation", "test")
@@ -24,7 +25,7 @@ def project_name(source_id: str) -> str:
 
 
 def group_key(rec: Record) -> str:
-    if rec.source_id and rec.source_provider != "reference":
+    if rec.source_id and rec.source_provider not in CURATED_PROVIDERS:
         return project_name(rec.source_id)
     url = rec.source_url.split("#", 1)[0].split("?", 1)[0]
     return url.lower() or rec.id

@@ -169,3 +169,53 @@ def test_transitions_auto_numbers_and_build_substitutions():
     assert "----" not in out and "====" not in out
     assert "1. First\n1. Second" in out
     assert "Run `python3` here." in out
+
+
+def test_unresolved_references_name_their_target():
+    out = rst_to_markdown(
+        "Intro\n-----\n\nSee the :ref:`old-string-formatting` section, "
+        ":ref:`tut-match` and :doc:`/howto/logging-cookbook`.\n"
+        "The :ref:`the-tutorial` covers it.\n")
+    assert 'See the "old string formatting" section, "match"' in out
+    assert 'and "logging cookbook".' in out
+    assert 'The "the tutorial" covers it.' in out
+    assert "relevant section" not in out
+
+
+def test_html_pre_blocks_become_fences_with_their_code():
+    out = clean_markdown(
+        "## The `global` statement {#global-statement}\n\n"
+        '<pre><code class="lang-python">if x &lt; 1:\n    <b>run</b>(x)'
+        "</code></pre>\n\nOutput:\n\n<pre><code>1</code></pre>\n\n"
+        "<pre></pre>\n")
+    assert out.startswith("## The `global` statement\n")
+    assert "```python\nif x < 1:\n    run(x)\n```" in out
+    assert "Output:\n\n```\n1\n```" in out
+    assert "<" not in out.replace("x < 1", "")
+
+
+def test_citations_line_blocks_and_simple_tables():
+    out = rst_to_markdown(
+        "Title\n=====\n\n| |ci| |docs|\n|\n\n.. |ci| image:: a.svg\n"
+        ".. |docs| image:: b.svg\n\nThe solvers are introduced in [1]_, the"
+        " rest in [#]_.\n\n=====  ==========\nName   Meaning\n=====  ==========\n"
+        "a      first\n       letter\nb|c    ``x|y``\n=====  ==========\n\n"
+        "After.\n")
+    assert "introduced in [1], the rest in." in out
+    assert not any(line.strip() == "|" for line in out.split("\n"))
+    assert ("| Name | Meaning |\n| --- | --- |\n| a | first letter |\n"
+            "| b\\|c | `x\\|y` |\n\nAfter.") in out
+    assert "=====" not in out and "svg" not in out
+
+
+def test_pypi_summary_is_not_repeated_and_rst_links_are_converted():
+    description = ("**Totals** adds positive numbers.\r\n\r\nSee `the guide "
+                   "<https://example.org/g>`_ for the details of how it works "
+                   "with large inputs and generators.\r\n")
+    payload = json.dumps({"info": {
+        "name": "totals", "summary": "Totals adds positive numbers",
+        "description": description, "description_content_type": "text/plain"}})
+    [rec] = extract_records_from_raw(_item(payload, "application/json"))
+    assert rec.text.count("adds positive numbers") == 1
+    assert "[the guide](https://example.org/g)" in rec.text
+    assert "\r" not in rec.text and ">`_" not in rec.text

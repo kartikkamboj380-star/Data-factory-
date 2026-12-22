@@ -30,6 +30,11 @@ _HTML_LINK_RE = re.compile(
     re.I | re.S)
 _HTML_CODE_RE = re.compile(r"<(code|kbd|tt)\b[^>]*>([^<\n]*)</\1\s*>", re.I)
 _HTML_BREAK_RE = re.compile(r"<br\s*/?>", re.I)
+_HTML_PRE_RE = re.compile(
+    r"<pre\b([^>]*)>\s*(?:<code\b([^>]*)>)?(.*?)(?:</code\s*>\s*)?</pre\s*>",
+    re.I | re.S)
+_HTML_LANG_RE = re.compile(r"\blang(?:uage)?-([\w+#-]+)", re.I)
+_HEADING_ID_RE = re.compile(r"^(#{1,6}\s.*?)\s*\{#[^}\n]*\}[ \t]*$", re.M)
 # only real HTML element names: "List<int>" or "<module>" in prose survive
 _HTML_TAG_RE = re.compile(
     r"</?(?:a|abbr|acronym|b|big|blockquote|body|br|caption|center|cite|col|"
@@ -61,8 +66,17 @@ def _split_fences(text: str) -> list[tuple[bool, str]]:
     return parts
 
 
+def _pre_to_fence(m: re.Match[str]) -> str:
+    lang = _HTML_LANG_RE.search(f"{m.group(1)} {m.group(2) or ''}")
+    body = html.unescape(_HTML_TAG_RE.sub("", m.group(3))).strip("\n")
+    if not body.strip():
+        return "\n"
+    return f"\n```{lang.group(1).lower() if lang else ''}\n{body}\n```\n"
+
+
 def _clean_prose(prose: str) -> str:
     prose = _COMMENT_RE.sub("", prose)
+    prose = _HEADING_ID_RE.sub(r"\1", prose)
     prose = _BADGE_RE.sub("", prose)
     prose = _IMAGE_RE.sub("", prose)
     prose = _REF_DEF_IMAGE_RE.sub("", prose)
@@ -98,6 +112,10 @@ def _clean_prose(prose: str) -> str:
 def clean_markdown(text: str) -> str:
     """Remove markup noise from markdown; code blocks are left untouched."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "<pre" in text.lower():
+        text = "".join(block if is_code
+                       else _HTML_PRE_RE.sub(_pre_to_fence, block)
+                       for is_code, block in _split_fences(text))
     out = "".join(block if is_code else _clean_prose(block)
                   for is_code, block in _split_fences(text))
     pieces = _split_fences(out)
@@ -117,7 +135,11 @@ _RST_ROLE_RE = re.compile(r":([\w:+-]+):`([^`]+)`")
 _RST_LINK_RE = re.compile(r"`([^`<]+?)\s*<([^>`]+)>`__?")
 _RST_LITERAL_RE = re.compile(r"``(.+?)``", re.S)
 _RST_REF_RE = re.compile(r"`([^`\n]+)`__?")
-_RST_FOOTNOTE_REF_RE = re.compile(r"\s*\[(?:#[\w-]*|\d+|\*)\]_")
+# numbered references read as "[1]"; auto-numbered and symbol ones are dropped
+_RST_FOOTNOTE_REF_RE = re.compile(r"(\s*)\[(#[\w-]*|\d+|\*)\]_")
+_RST_SIMPLE_BORDER_RE = re.compile(r"^=+(?:[ \t]+=+)+[ \t]*$")
+_RST_SUBSTITUTION_USE_RE = re.compile(r"\|[^|\s][^|\n]*\|")
+_RST_CODE_SPAN_RE = re.compile(r"(``.+?``|`[^`\n]*`)")
 _RST_BULLET_RE = re.compile(r"^\s*(?:[*+-]|\d+\.|#\.)\s+")
 _RST_FIELD_RE = re.compile(r"^:[\w -]+:(\s|$)")
 _RST_DOCINFO_RE = re.compile(
@@ -129,6 +151,7 @@ _CODE_SPAN_RE = re.compile(r"(`[^`\n]*`)")
 # a punctuation run on its own between blank lines is a transition, not text
 _RST_TRANSITION_RE = re.compile(r"^([=\-~^*+#.:_])\1{3,}[ \t]*$")
 _RST_AUTONUMBER_RE = re.compile(r"^(\s*)#\.(?=\s)")
+_DOUBLED_THE_RE = re.compile(r"\bthe the\b")
 _PYTHONIC_RE = re.compile(
     r"^\s*(>>>|def \w|class \w|(from \w[\w.]* )?import \w|for \w+ in |"
     r"print\(|if .+:\s*$|\w+(\.\w+)* = )", re.M)
@@ -181,6 +204,14 @@ def _fence(block: list[str], lang: str) -> list[str]:
     return ["", f"```{lang}", *block, "```", ""]
 
 
+def _quoted_name(target: str) -> str:
+    """An unresolved ``:ref:``/``:doc:`` target as a readable title."""
+    name = target.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    name = re.sub(r"^(tut|howto|faq)[-_]+", "", name)
+    words = " ".join(re.split(r"[-_\s]+", name)).strip()
+    return f'"{words}"' if words else "the relevant section"
+
+
 def _rst_role(m: re.Match, labels: dict[str, str]) -> str:
     role, target = m.group(1).rsplit(":", 1)[-1], m.group(2).strip()
     explicit = re.match(r"(.*?)\s*<[^<>]*>$", target, re.S)
@@ -193,7 +224,9 @@ def _rst_role(m: re.Match, labels: dict[str, str]) -> str:
     else:
         target = target.lstrip("!")    # "!" only suppresses the link
         if role == "ref":
-            return labels.get(target.lower(), "the relevant section")
+            return labels.get(target.lower()) or _quoted_name(target)
+        if role == "doc":
+            return _quoted_name(target)
     if role in ("pep", "rfc"):
         number = target.split("#", 1)[0]
         return f"{role.upper()} {number}" if number.isdigit() else target
@@ -201,13 +234,15 @@ def _rst_role(m: re.Match, labels: dict[str, str]) -> str:
 
 
 def _rst_inline(line: str, labels: dict[str, str]) -> str:
-    line = _RST_FOOTNOTE_REF_RE.sub("", line)
+    line = _RST_FOOTNOTE_REF_RE.sub(
+        lambda m: f"{m.group(1)}[{m.group(2)}]" if m.group(2).isdigit() else "",
+        line)
     line = _RST_ROLE_RE.sub(lambda m: _rst_role(m, labels), line)
     line = _RST_LINK_RE.sub(r"[\1](\2)", line)
     line = _RST_LITERAL_RE.sub(r"`\1`", line)
     line = _RST_REF_RE.sub(lambda m: m.group(1)
                            if m.group(0).endswith("_") else m.group(0), line)
-    return line.replace("the the relevant section", "the relevant section")
+    return _DOUBLED_THE_RE.sub("the", line)
 
 
 def rst_labels(text: str) -> dict[str, str]:
@@ -226,6 +261,47 @@ def rst_labels(text: str) -> dict[str, str]:
                 labels.update(dict.fromkeys(pending, f'"{title}"'))
             pending = []
     return labels
+
+
+def _table_cell(cell: str) -> str:
+    """Escape ``|`` for a markdown table (``_substitute`` removes one
+    backslash outside code spans)."""
+    if "|" not in cell or _RST_SUBSTITUTION_USE_RE.search(cell):
+        return cell
+    return "".join(part.replace("|", "\\|" if part.startswith("`")
+                                else "\\\\|")
+                   for part in _RST_CODE_SPAN_RE.split(cell))
+
+
+def _simple_table(lines: list[str], i: int) -> tuple[list[str], int] | None:
+    """The RST simple table starting at ``lines[i]`` as a markdown table,
+    with the index after it; None when it is not a complete table."""
+    indent = _indent_of(lines[i])
+    starts = [m.start() for m in re.finditer("=+", lines[i][indent:])]
+    rows: list[list[str]] = []
+    header = 0
+    for j in range(i + 1, len(lines)):
+        line = lines[j][indent:]
+        if _RST_SIMPLE_BORDER_RE.match(line):
+            if j + 1 < len(lines) and lines[j + 1].strip():
+                header = len(rows)          # the border below the header
+                continue
+            break
+        if not line.strip() or not line.strip(" -"):
+            continue                        # blank or column-span rule
+        cells = [_table_cell(line[a:b].strip())
+                 for a, b in zip(starts, [*starts[1:], None])]
+        if not cells[0] and rows:           # continuation of the row above
+            rows[-1] = [f"{x} {y}".strip() for x, y in zip(rows[-1], cells)]
+        else:
+            rows.append(cells)
+    else:
+        return None
+    if not rows:
+        return None
+    header = header or 1
+    rows.insert(header, ["---"] * len(starts))
+    return ["", *(f"| {' | '.join(row)} |" for row in rows), ""], j + 1
 
 
 def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
@@ -260,6 +336,12 @@ def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
             out += ["", f"{'#' * level} {line.strip()}", ""]
             i += 2
             continue
+        if _RST_SIMPLE_BORDER_RE.match(line.lstrip()):
+            table = _simple_table(lines, i)
+            if table:
+                out += table[0]
+                i = table[1]
+                continue
         base = _indent_of(line)
         m = _RST_CODE_DIRECTIVE_RE.match(line)
         if m:
@@ -330,6 +412,8 @@ def _substitute(prose: str, subs: dict[str, str]) -> str:
         if "|" in prose:
             prose = re.sub(rf"\|{re.escape(name)}\|_{{0,2}}",
                            lambda _m, v=value: v, prose)
+    if "|" in prose:             # RST line blocks emptied by substitutions
+        prose = re.sub(r"(?m)^[ \t]*\|[ \t]*(?:\n|$)", "", prose)
     if "\\" in prose:
         prose = "".join(
             part if part.startswith("`")
@@ -368,5 +452,6 @@ def looks_like_rst(text: str) -> bool:
     sample = text[:4000]
     if "```" in sample or re.search(r"^#{1,6}\s", sample, re.M):
         return False
-    return bool(re.search(r"^\.\.\s+[\w-]+::|^[=\-~]{3,}\s*$|::\s*$|``\w",
-                          sample, re.M))
+    return bool(re.search(
+        r"^\.\.\s+[\w-]+::|^[=\-~]{3,}\s*$|::\s*$|``\w|`[^`\n]+ <[^>\n]+>`_",
+        sample, re.M))

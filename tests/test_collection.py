@@ -111,6 +111,50 @@ def test_reference_provider_lists_filters_and_links_documents():
         "source": "curated_source_list"}
 
 
+def test_curated_files_are_taken_from_each_source_in_turn():
+    fetcher = FakeFetcher({
+        f"{API}/repos/o/{repo}/contents/{name}?ref=main": name.encode() * 30
+        for repo, name in (("a", "1.md"), ("a", "2.md"), ("a", "3.md"),
+                           ("b", "4.md"))})
+    sources = [
+        {"topics": ("demo",), "repo": "o/a", "license": "MIT",
+         "paths": ("1.md", "2.md", "3.md")},
+        {"topics": ("demo",), "repo": "o/b", "paths": ("4.md",),
+         "license": "MIT"}]
+    ctx = DiscoveryContext(fetcher=fetcher, config=Config(), topic="demo",
+                           provider_options={"sources": sources})
+    items = _discover("reference", ctx)
+    assert [i.url.rsplit("/", 1)[1] for i in items] == [
+        "1.md", "4.md", "2.md", "3.md"]
+    assert _discover("reference_library", ctx) == []
+
+
+def test_extended_sources_resolve_includes_in_batches():
+    base = f"{API}/repos/o/book/contents"
+    fetcher = FakeFetcher({
+        f"{base}/one.md?ref=v2":
+            b'# One\n\nThe program below compares two numbers and prints the '
+            b'result of the test.\n\n<pre><code class="lang-python">'
+            b'{% include "./programs/a.py" %}</code></pre>\n'
+            b'{% include "../../secret.py" %}\n',
+        f"{base}/programs/a.py?ref=v2": b"if 1 < 2:\n    print('<ok>')\n",
+        f"{base}/two.md?ref=v2": b"# Two\n\n" + b"More text. " * 20,
+    })
+    sources = [{"extended": True, "topics": ("demo",), "repo": "o/book",
+                "ref": "v2", "paths": ("one.md", "two.md"), "batch": 1,
+                "license": "CC-BY-SA-4.0"}]
+    ctx = DiscoveryContext(fetcher=fetcher, config=Config(), topic="demo",
+                           provider_options={"sources": sources})
+    assert _discover("reference", ctx) == []
+    first, second = _discover("reference_library", ctx)
+    [record] = extract_records_from_raw(first)
+    assert "```python\nif 1 < 2:\n    print('<ok>')\n```" in record.text
+    assert "include" not in record.text and "secret" not in record.text
+    assert not any("secret" in url for url in fetcher.seen)
+    assert record.license == "CC-BY-SA-4.0"
+    assert second.url.endswith("/two.md")
+
+
 def test_curated_sources_match_the_topic_or_language():
     assert matching_sources("Python programming")
     assert matching_sources("web scraping", language="python")
@@ -118,7 +162,7 @@ def test_curated_sources_match_the_topic_or_language():
 
 
 @pytest.mark.parametrize("instruction, registry_tier", [
-    ("Create a 5 MB Python programming dataset from beginner to advanced", 2),
+    ("Create a 5 MB Python programming dataset from beginner to advanced", 3),
     ("Create a 5 MB dataset about popular Python libraries", 1),
 ])
 def test_registries_are_collected_last_unless_asked_for(instruction,
@@ -126,6 +170,7 @@ def test_registries_are_collected_last_unless_asked_for(instruction,
     plan = build_plan(instruction, Config())
     tiers = {p.name: p.options["tier"] for p in plan.providers}
     assert tiers["reference"] == 0 and tiers["github"] == 1
+    assert tiers["reference_library"] == 2     # long manuals fill the rest
     assert tiers["pypi"] == registry_tier
 
 
