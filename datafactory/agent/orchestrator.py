@@ -34,7 +34,7 @@ from ..collect.fetcher import AsyncFetcher
 from ..config import Config
 from ..discovery import (DiscoveryContext, RawItem, get_provider,
                          load_all_providers, topic_keywords)
-from ..export.dataset import ExportOutcome, export_dataset
+from ..export.dataset import ExportOutcome, export_dataset, provider_report
 from ..export.hf import SplitWriter, write_attributions, write_hf_layout
 from ..export.manifest import (build_manifest, target_reached,
                                write_manifest)
@@ -903,6 +903,8 @@ class Orchestrator:
                 "region": self.plan.region,
                 "languages": self.plan.languages,
                 "provider_results": dict(self._provider_results),
+                "provider_report": provider_report(self._provider_results,
+                                                   outcome.providers),
                 "counters": counters,
                 "errors": self.errors[:50],
                 "target_reached": reached,

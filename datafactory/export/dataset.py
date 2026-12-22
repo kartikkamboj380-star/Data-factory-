@@ -44,6 +44,7 @@ class ExportOutcome:
     languages: Counter = field(default_factory=Counter)
     difficulties: Counter = field(default_factory=Counter)
     topics: Counter = field(default_factory=Counter)
+    subtopics: Counter = field(default_factory=Counter)
     verdicts: Counter = field(default_factory=Counter)
     splits: Counter = field(default_factory=Counter)
 
@@ -58,9 +59,28 @@ class ExportOutcome:
             "license": self.licenses, "language": self.languages,
             "difficulty": self.difficulties, "verdict": self.verdicts,
             "split": self.splits, "topic": self.topics,
+            "subtopic": self.subtopics,
         }
         return {name: dict(counts.most_common(top))
                 for name, counts in tables.items()}
+
+
+def provider_report(results: dict[str, str],
+                    exported: Counter) -> dict[str, dict[str, object]]:
+    """Per provider, whether it contributed data, not just ran."""
+    report: dict[str, dict[str, object]] = {}
+    for name, result in results.items():
+        kind, _, produced = result.partition(":")
+        records = exported.get(name, 0)
+        if records:
+            status = "contributed"
+        elif kind == "ok":
+            status = "nothing_exported" if int(produced or 0) else "no_data"
+        else:
+            status = result
+        report[name] = {"status": status, "result": result,
+                        "exported_records": records}
+    return report
 
 
 def _content_key(rec: Record) -> str:
@@ -170,6 +190,7 @@ def export_dataset(records: Callable[[], Iterable[Record]],
         outcome.languages[rec.language or "unknown"] += 1
         outcome.difficulties[rec.difficulty or "unlabeled"] += 1
         outcome.topics[rec.topic[:80] or "general"] += 1
+        outcome.subtopics[rec.subtopic[:80] or "unlabeled"] += 1
         outcome.verdicts[rec.verdict] += 1
         source = rec.source_url or rec.source_id
         license_, count = outcome.attributions.get(source, (rec.license, 0))

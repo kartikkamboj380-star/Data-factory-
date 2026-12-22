@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from datafactory.discovery.providers.github_provider import (
     build_queries,
 )
 from datafactory.discovery.reference_sources import matching_sources
+from datafactory.export.dataset import provider_report
 from datafactory.extract import extract_records_from_raw
 from datafactory.extract.structuring import structure_records
 from datafactory.records import Record
@@ -238,3 +240,14 @@ def test_teaching_data_drops_readme_housekeeping(teaching, provider, kept):
     out = "\n".join(c.text for c in structure_records(rec,
                                                       teaching=teaching))
     assert {snippet: snippet in out for snippet in kept} == kept
+
+
+def test_provider_report_separates_success_from_contribution():
+    report = provider_report(
+        {"github": "ok:5", "docs": "ok:0", "web": "ok:3",
+         "npm": "stopped_by_budget", "gitlab": "error:ConnectError"},
+        Counter({"github": 4}))
+    assert {name: r["status"] for name, r in report.items()} == {
+        "github": "contributed", "docs": "no_data",
+        "web": "nothing_exported", "npm": "stopped_by_budget",
+        "gitlab": "error:ConnectError"}
