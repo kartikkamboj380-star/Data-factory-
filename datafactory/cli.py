@@ -156,10 +156,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not instruction:
         print("error: empty instruction", file=sys.stderr)
         return 2
+    from .agent.planner import build_plan
     print(f"DATA FACTORY v{__version__}")
     print(f"  instruction : {instruction}")
     print(f"  workdir     : {cfg.workdir}")
-    print(f"  target size : {cfg.target_size}")
+    print(f"  target size : {build_plan(instruction, cfg).target_size}")
     try:
         return asyncio.run(_run_job(cfg, instruction, resume=False))
     except KeyboardInterrupt:

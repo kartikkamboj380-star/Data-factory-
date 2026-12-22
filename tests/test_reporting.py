@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datafactory import cli
 from datafactory.agent.orchestrator import Orchestrator
 from datafactory.config import Config
 
@@ -31,3 +32,14 @@ def test_stage_notes_are_recorded_once(tmp_path):
             "children_expansion: 1 -> N"]
     finally:
         orch.state.close()
+
+
+def test_run_header_shows_the_size_from_the_instruction(
+        tmp_path, monkeypatch, capsys):
+    async def job(cfg, instruction, resume):
+        return 0
+
+    monkeypatch.setattr(cli, "_run_job", job)
+    assert cli.main(["run", "Create a 10 MB Python dataset",
+                     "--workdir", str(tmp_path)]) == 0
+    assert "target size : 10 MB" in capsys.readouterr().out
