@@ -20,9 +20,10 @@ with measurements for every claim.
   environment-gated (e.g. optional extras not installed).
 - Ruff: no new findings vs the base tree except the pre-existing FURB167
   alias style already present on main (compared per file+code).
-- GitHub Actions (`.github/workflows/main.yml`, Python 3.10–3.12) runs on
-  the PR; result recorded in the PR checks. (PR #6 from an earlier,
-  parallel effort was reviewed and **not** merged as-is: 4 failing tests.)
+- GitHub Actions on the PR (`.github/workflows/main.yml`, Python
+  3.10/3.11/3.12 + security job): **all pass** (run 51069462721). (PR #6
+  from an earlier, parallel effort was reviewed and **not** merged as-is:
+  4 failing tests.)
 
 ## Measured speed change (same session, same input)
 
