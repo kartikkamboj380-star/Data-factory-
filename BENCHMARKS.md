@@ -61,7 +61,10 @@ deterministic corpus, three clean trees run sequentially in one session:
   records/s **+75%** — while running PR #6's extra quality gates
   (stale-Python-2 scan per child, context-free filter, license-policy
   additions).
-* v0.5.0 vs PR #7 tip: +2.5% wall for those extra quality gates. An
+* v0.5.0 vs PR #7 tip: +2.5% wall for those extra quality gates. Session
+  noise on this sandbox is ≈2 s (5%): a paired same-session re-check later
+  the same day measured PR #7 tip at 39.20 s (2 repeats) vs v0.5.0 at
+  39.29 s (3 repeats) — i.e. parity, with the quality gates included. An
   intermediate integration state cost +50%: the layered language gate called
   the pure-Python langdetect for *script-level* requests per record; that is
   now consulted only for language-code requests (see the v0.5.0 changelog),
