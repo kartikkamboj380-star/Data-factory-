@@ -34,6 +34,11 @@ class RawItem:
     depth: int = 0
 
 
+class SearchFailed(RuntimeError):
+    """A provider's search request failed before returning anything, so the
+    provider is reported as failed rather than as having no data."""
+
+
 @dataclass
 class DiscoveryContext:
     """Everything a provider needs to run (injected, no globals)."""

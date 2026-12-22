@@ -30,7 +30,7 @@ from urllib.parse import quote_plus
 from ...collect.archive_safe import download_stream, extract_tar_safe
 from ...licensing import normalize_license
 from ...util import GENERIC_TOPIC_WORDS
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
+from ..base import (DiscoveryContext, RawItem, SearchFailed, SourceProvider,
                     register_provider, relevance_score, topic_keywords,
                     topic_terms)
 
@@ -115,8 +115,17 @@ class GithubProvider(SourceProvider):
                    else build_queries(ctx.topic, ctx.dataset_type,
                                       str(opts.get("language", ""))))
 
-        ranked = [await self._search(q, ctx, max_results, per_page, sort)
-                  for q in queries]
+        ranked: list[list[dict]] = []
+        failures: list[SearchFailed] = []
+        for q in queries:
+            try:
+                ranked.append(await self._search(q, ctx, max_results,
+                                                 per_page, sort))
+            except SearchFailed as exc:
+                log.warning("%s", exc)
+                failures.append(exc)
+        if failures and not ranked:
+            raise failures[0]
         # interleave so every query contributes, best matches first
         merged: dict[str, dict] = {}
         for repos in zip_longest(*ranked):
@@ -186,6 +195,9 @@ class GithubProvider(SourceProvider):
             res = await ctx.fetcher.fetch(url, headers=_headers(),
                                           check_robots=False)
             if not res.ok:
+                if not results:
+                    raise SearchFailed(f"github search failed: "
+                                       f"{res.error or res.status}")
                 log.warning("github search failed: %s (status=%s)",
                             res.error or "http", res.status)
                 break

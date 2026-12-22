@@ -16,12 +16,13 @@ from datafactory.clean.quality_checks import CheckResult, check_relevance
 from datafactory.collect.fetcher import FetchResult
 from datafactory.config import Config
 from datafactory.discovery import get_provider, load_all_providers
-from datafactory.discovery.base import DiscoveryContext
+from datafactory.discovery.base import DiscoveryContext, SearchFailed
 from datafactory.discovery.providers.github_provider import (
     API,
     GithubProvider,
     build_queries,
 )
+from datafactory.discovery.providers.gitlab_provider import GitlabProvider
 from datafactory.discovery.reference_sources import matching_sources
 from datafactory.export.dataset import provider_report
 from datafactory.extract import extract_records_from_raw
@@ -296,3 +297,15 @@ def test_provider_report_separates_success_from_contribution():
         "github": "contributed", "docs": "no_data",
         "web": "nothing_exported", "npm": "stopped_by_budget",
         "gitlab": "error:ConnectError"}
+
+
+async def test_a_failed_search_is_reported_as_a_failure():
+    class Down:
+        async def fetch(self, url, **kwargs):
+            return SimpleNamespace(ok=False, status=0, error="ConnectError",
+                                   body=b"")
+
+    ctx = DiscoveryContext(fetcher=Down(), config=Config(), topic="python")
+    with pytest.raises(SearchFailed, match="ConnectError"):
+        async for _item in GitlabProvider().discover(ctx):
+            pass
