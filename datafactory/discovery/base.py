@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
+from ..util import keyword_pattern
+
 log = logging.getLogger("datafactory.discovery")
 
 
@@ -112,7 +114,8 @@ def load_all_providers() -> None:
     from .providers import (  # noqa: F401  (import for side effect)
         archive_provider, docs_crawl_provider, ecosystems_provider,
         github_provider, gitlab_provider, huggingface_provider,
-        local_provider, npm_provider, pypi_provider, web_provider,
+        local_provider, npm_provider, pypi_provider, reference_provider,
+        web_provider,
     )
 
 
@@ -162,6 +165,14 @@ def topic_keywords(topic: str, dataset_type: str = "general") -> list[str]:
     return out[:12] or [topic.strip()[:60] or "programming"]
 
 
+def topic_terms(topic: str) -> list[str]:
+    """The topic's own words, without stopwords or language aliases."""
+    words = (w.strip(".") if w != ".net" else w
+             for w in re.findall(r"[a-z0-9+#.]+", topic.lower()))
+    return list(dict.fromkeys(
+        w for w in words if len(w) > 1 and w not in _STOPWORDS))
+
+
 def query_from_keywords(keywords: list[str], max_terms: int = 4) -> str:
     return " ".join(keywords[:max_terms])
 
@@ -171,5 +182,5 @@ def relevance_score(text: str, keywords: list[str]) -> float:
     if not text or not keywords:
         return 0.0
     hay = text.lower()
-    hits = sum(1 for k in keywords if k.lower() in hay)
+    hits = sum(1 for k in keywords if keyword_pattern(k).search(hay))
     return min(1.0, hits / max(1, min(len(keywords), 5)))

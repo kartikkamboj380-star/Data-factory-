@@ -33,6 +33,16 @@ from .dedup import MinHasher, exact_key, task_key
 log = logging.getLogger("datafactory.clean")
 
 
+_LANGUAGE_REGISTRY = {"python": "pypi", "javascript": "npm",
+                      "typescript": "npm", "rust": "crates",
+                      "java": "maven", "c#": "nuget"}
+_FENCE_TAGS = {"python": ("python", "py", "pycon", "python3"),
+               "javascript": ("javascript", "js", "jsx"),
+               "typescript": ("typescript", "ts", "tsx"),
+               "rust": ("rust", "rs"), "java": ("java",),
+               "c#": ("csharp", "cs", "c#")}
+
+
 @dataclass
 class CleanResult:
     kept: list[Record] = field(default_factory=list)
@@ -52,8 +62,11 @@ class CleanPipeline:
                  record_types: list[str] | None = None,
                  difficulty: str = "",
                  topic_language: str = "",
-                 natural_languages: list[str] | None = None):
+                 natural_languages: list[str] | None = None,
+                 teaching: bool = False):
         self.cfg = cfg
+        # teaching datasets drop project housekeeping from READMEs
+        self.teaching = teaching
         # requested natural languages (ISO 639-1); empty = any
         self.natural_languages = {
             code.strip().lower().split("-")[0]
@@ -83,6 +96,25 @@ class CleanPipeline:
         for rec in records:
             self.process_one(rec, out)
         return out
+
+    @staticmethod
+    def _contradicts(text: str) -> bool:
+        res = qc.CheckResult()
+        qc.check_contradiction(text, res)
+        return bool(res.scores.get("contradiction"))
+
+    def _on_topic_evidence(self, rec: Record) -> bool:
+        """For a programming-language topic, the source or fenced code can
+        establish relevance even when the prose never names the language."""
+        language = self.topic_language
+        if language not in _LANGUAGE_REGISTRY:
+            return False
+        if rec.source_provider in ("reference", _LANGUAGE_REGISTRY[language]):
+            return True
+        if str(rec.extraction.get("repo_language", "")).lower() == language:
+            return True
+        fences = _FENCE_TAGS.get(language, (language,))
+        return any(f"```{tag}\n" in rec.text for tag in fences)
 
     def process_one(self, rec: Record, out: CleanResult | None = None) -> None:
         if out is None:
@@ -114,7 +146,11 @@ class CleanPipeline:
         qc.check_boilerplate(rec.text, self.cfg.max_boilerplate_ratio, res)
         qc.check_spam(rec.text, res)
         qc.check_language(rec.text, self.cfg.languages_allowed, res)
-        qc.check_relevance(rec.text, self.keywords, self.min_relevance, res)
+        if self._on_topic_evidence(rec):
+            res.scores["relevance"] = 1.0
+        else:
+            qc.check_relevance(rec.text, self.keywords, self.min_relevance,
+                               res)
         qc.check_contamination(rec.text, res, title=rec.title)
         qc.check_prompt_injection(rec.text, res)
         if self.cfg.enable_contradiction_check:
@@ -144,7 +180,8 @@ class CleanPipeline:
         rec.quality_scores.update(res.scores)    # children inherit these
         children = structure_records(rec,
                                      chunk_max=self.cfg.chunk_max_chars,
-                                     chunk_min=self.cfg.chunk_min_chars)
+                                     chunk_min=self.cfg.chunk_min_chars,
+                                     teaching=self.teaching)
         for reason, n in rec.checks.get("dropped_sections", {}).items():
             out.add_stat(f"section_dropped:{reason}", n)
         if not children:
@@ -192,7 +229,9 @@ class CleanPipeline:
         for child in children:
             if self._child_is_duplicate(child, out):
                 continue
-            if res.scores.get("contradiction"):
+            # only children that contain the conflicting claims themselves
+            if (res.scores.get("contradiction")
+                    and self._contradicts(child.text)):
                 child.checks["contradiction"] = True
                 child.verdict_reasons.append("internal_numeric_conflict")
             out.kept.append(child)

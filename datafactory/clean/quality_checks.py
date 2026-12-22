@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..quality.language import LANGUAGE_SCRIPT, dominant_script
+from ..util import GENERIC_TOPIC_WORDS, keyword_pattern
 
 
 REPLACEMENT_CHAR = "�"
@@ -166,9 +167,12 @@ def check_relevance(text: str, keywords: list[str],
     hay = text.lower()
     # weight: title-ish early text and headings matter more
     head = hay[:3000]
-    hits = sum(1 for k in keywords if k.lower() in hay)
-    head_hits = sum(1 for k in keywords if k.lower() in head)
-    score = min(1.0, (hits * 0.6 + head_hits * 0.4) / max(2, len(keywords)))
+    # "programming" alone says nothing when the topic also names a subject
+    specific = [k for k in keywords
+                if k.lower() not in GENERIC_TOPIC_WORDS] or keywords
+    hits = sum(1 for k in specific if keyword_pattern(k).search(hay))
+    head_hits = sum(1 for k in specific if keyword_pattern(k).search(head))
+    score = min(1.0, (hits * 0.6 + head_hits * 0.4) / max(2, len(specific)))
     res.scores["relevance"] = round(score, 3)
     if score < min_score:
         res.fail("off_topic")
@@ -216,6 +220,12 @@ def _claim_tokens(sentence: str) -> set[str]:
             if w not in _CLAIM_STOPWORDS and len(w) > 1}
 
 
+# fenced blocks and interpreter sessions (to the next blank line)
+_CODE_OR_SESSION_RE = re.compile(
+    r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1[ \t]*$|\Z)|^[ \t]*>>> .*?(?:\n[ \t]*\n|\Z)",
+    re.M | re.S)
+
+
 def check_contradiction(text: str, res: CheckResult) -> CheckResult:
     """Detect *internally* conflicting numeric claims (heuristic, conservative).
 
@@ -228,7 +238,10 @@ def check_contradiction(text: str, res: CheckResult) -> CheckResult:
     verifier can mark it UNCERTAIN instead of silently deciding the truth.
     """
     # a claim needs a number: skip the sentence split for digit-free text
-    sentences = SENTENCE_RE.findall(text) if _NUM_RE.search(text) else []
+    if not _NUM_RE.search(text):
+        sentences = []
+    else:       # numbers in code and interpreter output are not claims
+        sentences = SENTENCE_RE.findall(_CODE_OR_SESSION_RE.sub(" ", text))
     claims: dict[str, list[tuple[set[str], set[str]]]] = {}
     for sent in sentences:
         if not (40 <= len(sent) <= 300):
@@ -326,11 +339,11 @@ DATASET_CARD_PATTERNS = [
     (r"\b(load_dataset\s*\()", 1.5, ("load_dataset",)),
     (r"\b(metrics?\s*:|\b(BLEU|ROUGE|F1 score)\b.{0,40}\beval)", 0.5,
      ("metric", "eval")),
-    (r"\b(citation(s)? needed|@inproceedings|@article|bibtex)\b", 0.5,
+    (r"\bcitations? needed\b|@inproceedings\b|@article\b|\bbibtex\b", 0.5,
      ("citation", "@inproceedings", "@article", "bibtex")),
     (r"\b(model card|training (data|details)|limitations and (biases|risks))\b",
      1.0, ("model card", "training ", "limitations and ")),
-    (r"\b(fin[- ]?tun(ed|ing) (on|from|with))\b.{0,80}\b(dataset|corpus)", 0.5,
+    (r"\b(fine?[- ]?tun(ed|ing) (on|from|with))\b.{0,80}\b(dataset|corpus)", 0.5,
      ("tuned", "tuning")),
     (r"\b(benchmark (results|performance)|leaderboard)\b", 0.5,
      ("benchmark ", "leaderboard")),

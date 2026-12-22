@@ -2,8 +2,9 @@
 
 Each record is judged once (verdict flags and quality policy, final exact
 duplicate, adapter support).  When the hard byte budget cannot hold every
-accepted record, records are taken round-robin across source projects, so no
-single repository or package dominates the output.  Records stream from disk
+accepted record, curated reference documents get up to ``CURATED_SHARE`` of
+it first; records are taken round-robin across source projects (and across
+curated documents), so no single repository or package dominates the output.  Records stream from disk
 twice (size them, then write them); memory holds only one small tuple per
 record.
 """
@@ -21,6 +22,10 @@ from .hf import SplitWriter
 from .quarantine import ReasonReport
 from .splits import group_key, split_for
 from .writers import ShardWriter, _public_fields
+
+
+# share of the byte budget offered to curated reference records first
+CURATED_SHARE = 0.6
 
 
 @dataclass
@@ -90,23 +95,33 @@ class _Judge:
 def _select(records: Iterable[Record], judge: _Judge, primary: ShardWriter,
             budget: int) -> set[int]:
     """Positions of the accepted records that fit the budget, fairly."""
-    candidates: list[tuple[int, int, int]] = []
+    candidates: list[tuple[int, int, int, bool]] = []
     per_group: Counter = Counter()
     for position, rec in enumerate(records):
         view, _reasons = judge(rec)
         if view is None:
             continue
-        group = group_key(rec)
+        curated = rec.source_provider == "reference"
+        group = rec.source_url if curated else group_key(rec)
         candidates.append((per_group[group], position,
-                           primary.size_of(rec, view)))
+                           primary.size_of(rec, view), curated))
         per_group[group] += 1
     candidates.sort()
     chosen: set[int] = set()
-    used = primary.file_overhead()
-    for _rank, position, size in candidates:
-        if used + size <= budget:
-            used += size
-            chosen.add(position)
+    overhead = primary.file_overhead()
+    used = overhead
+
+    def take(curated_only: bool | None, limit: int) -> None:
+        nonlocal used
+        for _rank, position, size, curated in candidates:
+            if ((curated_only is None or curated == curated_only)
+                    and position not in chosen and used + size <= limit):
+                used += size
+                chosen.add(position)
+
+    take(True, overhead + int((budget - overhead) * CURATED_SHARE))
+    take(False, budget)
+    take(None, budget)              # whatever still fits
     return chosen
 
 

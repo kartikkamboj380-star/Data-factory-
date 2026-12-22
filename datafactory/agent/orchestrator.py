@@ -60,6 +60,10 @@ from .tools import TOOL_SCHEMAS, ToolExecutor
 
 log = logging.getLogger("datafactory.orchestrator")
 
+# a request about these keeps README setup sections
+_SETUP_TOPIC_RE = re.compile(
+    r"(?i)\b(install|setup|set up|packag|deploy|environment)")
+
 
 class Orchestrator:
     def __init__(self, cfg: Config, instruction: str,
@@ -362,7 +366,10 @@ class Orchestrator:
                 difficulty=getattr(self.plan, "difficulty", ""),
                 topic_language=getattr(self.plan, "language", ""),
                 natural_languages=(getattr(self.plan, "languages", "")
-                                   or "").split(","))
+                                   or "").split(","),
+                teaching=(self.plan.dataset_type != "technical_docs"
+                          and not _SETUP_TOPIC_RE.search(self.plan.topic
+                                                         or "")))
         if self._verifier is None:
             self._verifier = Verifier(cfg.quality,
                                       self.workdir / "verification.sqlite")
@@ -380,37 +387,17 @@ class Orchestrator:
         queue: asyncio.Queue[RawItem | None] = asyncio.Queue(
             maxsize=max(16, cfg.collect.queue_size))
 
-        # each provider task receives its own DiscoveryContext (no shared
-        # mutable provider_options between concurrent providers)
-        tasks = [
-            asyncio.create_task(
-                self._provider_task(p, self._make_ctx(fetcher), queue))
-            for p in self.plan.providers
-        ]
+        # tiers run in order and stop at the byte budget, so the best
+        # sources are collected first and weaker ones only fill the rest
+        tiers: dict[int, list] = {}
+        for p in self.plan.providers:
+            tiers.setdefault(int(p.options.get("tier", 1)), []).append(p)
+        tasks: list[asyncio.Task] = []
         try:
-            remaining = len(tasks)
-            while remaining > 0:
-                if self.signal_stop.is_set():
+            for tier in sorted(tiers):
+                if self._budget_hit or self.signal_stop.is_set():
                     break
-                try:
-                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    if self._check_budget():
-                        break
-                    self._flush_counters()
-                    continue
-                if item is None:
-                    remaining -= 1
-                    continue
-                if self._check_budget():
-                    break
-                try:
-                    await self._consume_item(item)
-                except Exception as exc:  # noqa: BLE001
-                    self._note_error(
-                        f"consume:{type(exc).__name__}:{exc}")
-                    log.warning("failed to process %s: %s", item.url, exc)
-                self._flush_counters()
+                await self._collect_from(tiers[tier], fetcher, queue, tasks)
         finally:
             self.provider_stop.set()
             for t in tasks:
@@ -420,6 +407,42 @@ class Orchestrator:
             self._close_writers()
             await fetcher.close()
         log.info("collection finished: %s", self._stage_summary())
+
+    async def _collect_from(self, providers: list, fetcher: AsyncFetcher,
+                            queue: asyncio.Queue,
+                            tasks: list[asyncio.Task]) -> None:
+        """Run ``providers`` concurrently, consuming until all finish or
+        the collection budget is reached."""
+        # each provider task receives its own DiscoveryContext (no shared
+        # mutable provider_options between concurrent providers)
+        started = [
+            asyncio.create_task(
+                self._provider_task(p, self._make_ctx(fetcher), queue))
+            for p in providers
+        ]
+        tasks.extend(started)
+        remaining = len(started)
+        while remaining > 0:
+            if self.signal_stop.is_set():
+                break
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                if self._check_budget():
+                    break
+                self._flush_counters()
+                continue
+            if item is None:
+                remaining -= 1
+                continue
+            if self._check_budget():
+                break
+            try:
+                await self._consume_item(item)
+            except Exception as exc:  # noqa: BLE001
+                self._note_error(f"consume:{type(exc).__name__}:{exc}")
+                log.warning("failed to process %s: %s", item.url, exc)
+            self._flush_counters()
 
     def _make_ctx(self, fetcher: AsyncFetcher) -> DiscoveryContext:
         assert self.plan is not None
@@ -438,12 +461,12 @@ class Orchestrator:
         if self._budget_hit:
             return True
         reasons = []
-        # Overshoot factor: stage files carry full record metadata while the
-        # export schema is leaner (~3% smaller) and verification may drop a
-        # little — collecting to 105% of target makes the *exported* primary
-        # format land at/above the requested size without padding.
-        budget_target = int(self.plan.target_bytes * 1.05)
-        if stage_bytes(self.workdir, Stage.CLEANED) >= budget_target:
+        # Overshoot: verification still rejects some records and the export
+        # has a hard byte cap, so collect 20% more than the target of what
+        # can actually be exported (unknown licenses cannot, by default)
+        exportable = (self.counters_local.get("exportable_bytes", 0)
+                      + self.state.get_counter("exportable_bytes"))
+        if exportable >= int(self.plan.target_bytes * 1.2):
             reasons.append("cleaned_target_reached")
         if stage_bytes(self.workdir, Stage.RAW) >= self.cfg.max_raw_bytes:
             reasons.append("max_raw_bytes")
@@ -612,7 +635,9 @@ class Orchestrator:
         self.metrics.stage_in("clean", records=len(batch))
         for rec in result.kept:
             text_bytes = len(rec.text.encode("utf-8"))
-            self._cleaned_writer.write_record(rec)
+            written = self._cleaned_writer.write_record(rec)
+            if rec.license or not self.policy.require_known_license:
+                self._bump("exportable_bytes", written)
             self.progress.add_bytes("cleaned_bytes", text_bytes)
             self._bump("cleaned_records")
             self._bump("cleaned_bytes", text_bytes)

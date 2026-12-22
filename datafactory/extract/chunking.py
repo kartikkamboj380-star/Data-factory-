@@ -35,6 +35,18 @@ _BOILERPLATE_HEADINGS = frozenset({
     "similar projects", "sponsor", "sponsoring", "sponsors",
     "star history", "stargazers", "support the project",
     "table of contents", "toc", "version history",
+    # citation requests and book advertisements
+    "bibtex", "citation", "citations", "cite", "cite us", "citing",
+    "how to cite", "related products", "related books", "our other books",
+    "what is this book about", "who is this book for",
+    "who this book is for", "what you will learn", "get to know the author",
+    "get to know the authors", "download a free pdf",
+    "software and hardware list", "to get the most out of this book",
+    # donation, follower and author plugs
+    "about the author", "about the authors", "buy me a coffee", "follow me",
+    "follow us", "show your support", "sponsor this project",
+    "star this repo", "star this repository", "support my work",
+    "support this project", "support this repo", "support us",
 })
 
 

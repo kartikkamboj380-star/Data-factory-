@@ -33,6 +33,12 @@ class NetworkConfig:
     backoff_max: float = 30.0
     per_host_rps: float = 2.0            # per-host request rate limit
     per_host_burst: int = 4
+    # API hosts with documented limits well above polite-crawling rates
+    api_host_rps: dict[str, float] = field(default_factory=lambda: {
+        "api.github.com": 10.0, "pypi.org": 10.0})
+    rate_limit_max_wait: float = 60.0    # longer waits skip the host instead
+    circuit_breaker_failures: int = 5    # consecutive network errors per host
+    circuit_breaker_cooldown: float = 60.0
     max_response_bytes: int = 20 * 1024 * 1024
     respect_robots: bool = True
     verify_ssl: bool = True

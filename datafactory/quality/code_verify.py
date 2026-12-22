@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import ast
 import builtins
+import doctest
 import logging
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,6 +35,8 @@ log = logging.getLogger("datafactory.codeverify")
 
 # languages we can syntax-check out of the box
 PARSEABLE = {"python"}
+# syntax newer than the interpreter doing the check is reported as an error
+_CHECKER = f"Python {sys.version_info[0]}.{sys.version_info[1]}"
 
 _LANG_HINTS: list[tuple[str, re.Pattern[str]]] = [
     ("python", re.compile(r"^\s*(def |class |import |from \S+ import |print\()",
@@ -95,6 +99,21 @@ _BUILTINS = set(dir(builtins)) | {"__name__", "__file__", "__doc__",
                                   "__builtins__", "_", "__"}
 
 
+_PROMPT_RE = re.compile(r"^[ \t]*>>>(?: |$)", re.M)
+
+
+def python_sources(code: str) -> list[str]:
+    """The source to check: ``code`` itself or, for an interpreter session,
+    any leading source and each statement typed at a ``>>>`` prompt (output
+    lines are not code).  Raises ValueError for a malformed session."""
+    m = _PROMPT_RE.search(code)
+    if not m:
+        return [textwrap.dedent(code)]
+    head = textwrap.dedent(code[:m.start()])
+    examples = doctest.DocTestParser().get_examples(code[m.start():])
+    return ([head] if head.strip() else []) + [e.source for e in examples]
+
+
 def check_python_syntax(code: str) -> CodeCheckResult:
     """Parse Python source.  Returns FAIL with the SyntaxError message."""
     res = CodeCheckResult(language="python")
@@ -103,11 +122,16 @@ def check_python_syntax(code: str) -> CodeCheckResult:
         res.errors.append("empty_code")
         return res
     try:
-        tree = ast.parse(code)
+        sources = python_sources(code)
+        for source in sources:
+            ast.parse(source)
+        tree = ast.parse("\n".join(sources))
     except (SyntaxError, ValueError) as exc:
         res.status = "FAIL"
         line = f" (line {exc.lineno})" if getattr(exc, "lineno", None) else ""
-        res.errors.append(f"syntax_error{line}: {exc.msg or exc}")
+        res.errors.append(
+            f"syntax_error{line}: {getattr(exc, 'msg', None) or exc} "
+            f"[{_CHECKER}]")
         return res
     res.status = "PASS"
     undefined = _find_undefined_names(tree)

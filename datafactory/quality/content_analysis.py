@@ -36,6 +36,7 @@ _SHELL_RE = re.compile(
     r"^\s*(?:sudo\s+|apt(?:-get)?\s|git\s+|cd\s+|chmod\s|chown\s|mkdir\s|"
     r"curl\s|wget\s|export\s+[A-Z_]+=|docker\s|kubectl\s|make\s|npm\s+"
     r"(?:install|run)|yarn\s|brew\s|pip\s+install|source\s|echo\s+\$|"
+    r"(?:python3?|py)\s+(?:-m\s|[\w./-]+\.py\b)|node\s+[\w./-]+\.[cm]?js\b|"
     r"ls\s+-|rm\s+-|mv\s+|cp\s+|grep\s|cat\s+|tar\s|ssh\s|bash\s)",
     re.M)
 _SHELL_OP_RE = re.compile(r"(?:&&|\|\||\|\s|\$\(|`[^`]+`|2>/dev/null|&>)")

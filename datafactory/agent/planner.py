@@ -22,6 +22,7 @@ from typing import Any
 from ..config import Config
 from ..util import parse_size
 from ..discovery.base import topic_keywords
+from ..discovery.reference_sources import matching_sources
 
 _SIZE_RE = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b", re.I)
@@ -75,6 +76,10 @@ _REGISTRY_LANGUAGES = {"pypi": {"python"}, "npm": {"javascript", "typescript",
                        "crates": {"rust"}, "nuget": {"c#", "csharp", ".net",
                                                      "dotnet", "f#"},
                        "maven": {"java", "kotlin", "scala", "jvm"}}
+# asking for one of these makes package pages wanted, not just filler
+_PACKAGES_WANTED_RE = re.compile(
+    r"\b(packages?|librar(y|ies)|apis?|sdks?|frameworks?|ecosystem|pypi|"
+    r"npm|crates?|nuget|maven)\b", re.I)
 
 _PROVIDER_BY_TYPE: dict[str, list[str]] = {
     "programming": ["github", "gitlab", "pypi", "npm", "crates", "nuget",
@@ -278,6 +283,8 @@ def parse_instruction(instruction: str,
         elif language in ("javascript", "typescript", "node", "react"):
             prefs = ["npm", "github", "docs", "web"]
         base_list = _ordered(base_list, prefs)
+    if matching_sources(topic, language):
+        base_list = _ordered(base_list, ["reference"])
     if re.search(r"(?i)common\s*crawl|web\s*archive", text):
         base_list.insert(0, "commoncrawl")
     if re.search(r"(?i)hugging\s*face|open[- ]source datasets", text):
@@ -292,15 +299,25 @@ def parse_instruction(instruction: str,
     global_budget = min(target_bytes * raw_factor, 20 * 1024**3)
     weights = {"pypi": 1.5, "npm": 1.5, "crates": 1.5, "nuget": 1.5,
                "maven": 1.5, "github": 1.5, "gitlab": 1.0, "huggingface": 1.0,
-               "docs": 1.0, "web": 1.0, "commoncrawl": 1.0, "local": 1.0}
+               "docs": 1.0, "web": 1.0, "commoncrawl": 1.0, "local": 1.0,
+               "reference": 1.0}
     wsum = sum(weights.get(n, 1.0) for n in base_list) or 1.0
     providers: list[ProviderPlan] = []
     budget_allocation: dict[str, int] = {}
+    # collection tiers: curated references first, package registries last
+    # unless packages/APIs were asked for (they pick packages by name, so a
+    # learning dataset built from them fills up with install notes)
+    packages_wanted = (dataset_type == "technical_docs"
+                       or bool(_PACKAGES_WANTED_RE.search(text)))
     for name in base_list:
         share = int(global_budget * weights.get(name, 1.0) / wsum)
         budget_allocation[name] = share
+        tier = (0 if name == "reference" else
+                2 if name in _REGISTRY_LANGUAGES and not packages_wanted
+                else 1)
         providers.append(ProviderPlan(
-            name=name, options={"budget_bytes": share},
+            name=name, options={"budget_bytes": share, "tier": tier,
+                                "language": language},
             rationale=_rationale(name, dataset_type, language)))
 
     # ------------------------------------------------------------- export
@@ -402,6 +419,7 @@ def _rationale(provider: str, dataset_type: str, language: str) -> str:
         "huggingface": "open dataset discovery, cards & STREAMING rows",
         "commoncrawl": "large web archive (CDX + WARC) for scale",
         "local": "user-provided local files (offline)",
+        "reference": "curated, license-checked official tutorials and guides",
     }
     return reasons.get(provider, "")
 

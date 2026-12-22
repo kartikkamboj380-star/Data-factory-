@@ -15,6 +15,7 @@ import random
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -124,7 +125,10 @@ class AsyncFetcher:
             },
         )
         self.limiter = rate_limiter or HostRateLimiter(
-            cfg.per_host_rps, cfg.per_host_burst)
+            cfg.per_host_rps, cfg.per_host_burst, cfg.api_host_rps)
+        # circuit breaker: host -> (blocked until, reason)
+        self._blocked: dict[str, tuple[float, str]] = {}
+        self._net_errors: dict[str, int] = {}
         self.robots = RobotsCache(self.client, cfg.user_agent,
                                   enabled=cfg.respect_robots)
         self._host_next: dict[str, float] = {}
@@ -147,6 +151,25 @@ class AsyncFetcher:
                    self.cfg.backoff_base * (2 ** attempt))
         return base + random.uniform(0, base * 0.25)
 
+    @staticmethod
+    def _rate_limit_wait(result: FetchResult) -> float | None:
+        """Seconds a rate-limited response asks us to wait, else None."""
+        if result.status not in (403, 429):
+            return None
+        retry_after = result.headers.get("retry-after", "").strip()
+        if retry_after.isdigit():
+            return float(retry_after)
+        if result.headers.get("x-ratelimit-remaining", "").strip() == "0":
+            reset = result.headers.get("x-ratelimit-reset", "").strip()
+            if reset.isdigit():
+                return max(1.0, int(reset) - time.time() + 1)
+        return None
+
+    def _open_circuit(self, host: str, seconds: float, reason: str) -> None:
+        self._blocked[host] = (time.monotonic() + seconds, reason)
+        log.warning("%s: %s; skipping requests to it for %.0f s",
+                    host, reason, seconds)
+
     # -------------------------------------------------------------- fetch
     async def fetch(self, url: str, *, method: str = "GET",
                     headers: dict[str, str] | None = None,
@@ -160,6 +183,12 @@ class AsyncFetcher:
         URLs; a 304 is served from the stored small-response body (see
         :mod:`datafactory.collect.revalidate`)."""
         max_bytes = max_bytes or self.cfg.max_response_bytes
+        host = urlparse(url).netloc.lower()
+        blocked = self._blocked.get(host)
+        if blocked and time.monotonic() < blocked[0]:
+            self.stats["circuit_open"] = self.stats.get("circuit_open", 0) + 1
+            return FetchResult(url=url, ok=False, status=0,
+                               error=f"circuit_open:{blocked[1]}")
         reval_headers = {}
         if self.validator_store is not None and method == "GET":
             reval_headers = self.validator_store.validators_for(url)
@@ -184,6 +213,20 @@ class AsyncFetcher:
                 result = await self._fetch_once(url, method, headers, max_bytes)
                 result.attempts = attempt + 1
                 result.elapsed = time.monotonic() - started
+                self._net_errors.pop(host, None)
+                wait = self._rate_limit_wait(result)
+                if wait is not None:
+                    if wait > self.cfg.rate_limit_max_wait:
+                        self._open_circuit(host, wait, "rate_limited")
+                    elif attempt < self.cfg.max_retries:
+                        self.stats["rate_limit_waits"] = \
+                            self.stats.get("rate_limit_waits", 0) + 1
+                        await asyncio.sleep(wait)
+                        last_error = f"http_{result.status}"
+                        continue
+                    self.stats["requests"] += 1
+                    self.stats["failures"] += 1
+                    return result
                 if result.status == 304 and self.validator_store is not None:
                     body = self.validator_store.cached_body(url)
                     if body:
@@ -220,6 +263,13 @@ class AsyncFetcher:
             except (httpx.HTTPError, OSError, asyncio.TimeoutError) as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
                 log.debug("fetch error %s (attempt %d): %s", url, attempt, exc)
+                errors = self._net_errors.get(host, 0) + 1
+                self._net_errors[host] = errors
+                if errors >= self.cfg.circuit_breaker_failures:
+                    self._open_circuit(host,
+                                       self.cfg.circuit_breaker_cooldown,
+                                       "repeated network errors")
+                    break
         self.stats["requests"] += 1
         self.stats["failures"] += 1
         return FetchResult(url=url, ok=False, error=last_error or "unknown",

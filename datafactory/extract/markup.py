@@ -65,7 +65,6 @@ def _clean_prose(prose: str) -> str:
     prose = _COMMENT_RE.sub("", prose)
     prose = _BADGE_RE.sub("", prose)
     prose = _IMAGE_RE.sub("", prose)
-    prose = _EMPTY_LINK_RE.sub("", prose)
     prose = _REF_DEF_IMAGE_RE.sub("", prose)
     if "<" in prose:
         prose = _HTML_HEADING_RE.sub(
@@ -87,6 +86,8 @@ def _clean_prose(prose: str) -> str:
         prose = _HTML_TAG_RE.sub("", prose)
     if "&" in prose:
         prose = html.unescape(prose).replace("\xa0", " ")
+    # after HTML removal: "[<img ...>](url)" leaves an empty link
+    prose = _EMPTY_LINK_RE.sub("", prose)
     # drop lines left holding only separators (badge rows)
     return "".join(
         line for line in prose.splitlines(keepends=True)
@@ -106,13 +107,47 @@ def clean_markdown(text: str) -> str:
 
 # ------------------------------------------------------------------ rst
 _RST_UNDERLINE_RE = re.compile(r"^([=\-~^\"'`:.#*+_])\1{2,}\s*$")
-_RST_CODE_RE = re.compile(
-    r"^(\s*)\.\.\s+(?:code-block|code|sourcecode|doctest)::\s*([\w+#-]*)\s*$")
-_RST_DIRECTIVE_RE = re.compile(r"^(\s*)\.\.\s+[\w:|-]+.*$")
-_RST_ROLE_RE = re.compile(r":[\w:+-]+:`~?([^`<]+?)(?:\s*<[^>`]*>)?`")
+_RST_CODE_DIRECTIVE_RE = re.compile(
+    r"^\s*\.\.\s+(code-block|code|sourcecode|doctest|testcode|testoutput|"
+    r"parsed-literal|productionlist)::\s*([\w+#-]*)\s*$")
+_RST_DIRECTIVE_RE = re.compile(r"^\s*\.\.\s+([\w:-]+)::\s*(.*?)\s*$")
+_RST_EXPLICIT_RE = re.compile(r"^\s*\.\.(\s|$)")        # comment, target, ...
+_RST_LABEL_RE = re.compile(r"^\.\.\s+_([^:`]+):\s*$")
+_RST_ROLE_RE = re.compile(r":([\w:+-]+):`([^`]+)`")
 _RST_LINK_RE = re.compile(r"`([^`<]+?)\s*<([^>`]+)>`__?")
 _RST_LITERAL_RE = re.compile(r"``(.+?)``", re.S)
 _RST_REF_RE = re.compile(r"`([^`\n]+)`__?")
+_RST_FOOTNOTE_REF_RE = re.compile(r"\s*\[(?:#[\w-]*|\d+|\*)\]_")
+_RST_BULLET_RE = re.compile(r"^\s*(?:[*+-]|\d+\.|#\.)\s+")
+_RST_FIELD_RE = re.compile(r"^:[\w -]+:(\s|$)")
+_RST_DOCINFO_RE = re.compile(
+    r"^:(?:authors?|release|date|version|contact|copyright|organization|"
+    r"address|status|tocdepth|orphan|nosearch):(\s|$)", re.I)
+_RST_SUBSTITUTION_DEF_RE = re.compile(
+    r"^\.\.\s+\|([^|\n]+)\|\s+(replace|image|unicode)::[ \t]*(.*)$", re.M)
+_CODE_SPAN_RE = re.compile(r"(`[^`\n]*`)")
+_PYTHONIC_RE = re.compile(
+    r"^\s*(>>>|def \w|class \w|(from \w[\w.]* )?import \w|for \w+ in |"
+    r"print\(|if .+:\s*$|\w+(\.\w+)* = )", re.M)
+
+# roles whose target names code (rendered in backticks)
+_CODE_ROLES = frozenset({
+    "attr", "class", "code", "command", "const", "data", "deco", "envvar",
+    "exc", "file", "func", "keyword", "meth", "mod", "obj", "option",
+    "samp", "program", "makevar", "type"})
+_DIRECTIVE_LABELS = {
+    "note": "Note:", "warning": "Warning:", "tip": "Tip:",
+    "important": "Important:", "caution": "Caution:", "seealso": "See also:",
+    "versionadded": "Added in version", "versionchanged": "Changed in version",
+    "deprecated": "Deprecated since version"}
+# directives whose body is ordinary text worth keeping
+_CONTAINER_DIRECTIVES = frozenset({
+    "topic", "sidebar", "epigraph", "highlights", "pull-quote", "container",
+    "compound", "glossary", "table", "list-table", "only", "tab", "tabs"})
+# object descriptions: the argument is a signature, the body documents it
+_OBJECT_DIRECTIVES = frozenset({
+    "function", "class", "method", "data", "attribute", "exception",
+    "staticmethod", "classmethod", "describe", "opcode"})
 
 
 def _indent_of(line: str) -> int:
@@ -138,33 +173,76 @@ def _take_block(lines: list[str], start: int,
 
 
 def _fence(block: list[str], lang: str) -> list[str]:
-    if not lang and block and block[0].lstrip().startswith(">>>"):
+    if not lang and _PYTHONIC_RE.search("\n".join(block)):
         lang = "python"
     return ["", f"```{lang}", *block, "```", ""]
 
 
-def _rst_inline(line: str) -> str:
-    line = _RST_ROLE_RE.sub(r"`\1`", line)
+def _rst_role(m: re.Match, labels: dict[str, str]) -> str:
+    role, target = m.group(1).rsplit(":", 1)[-1], m.group(2).strip()
+    explicit = re.match(r"(.*?)\s*<[^<>]*>$", target, re.S)
+    if explicit:                       # :role:`title <target>`
+        target = explicit.group(1).lstrip("!")
+        if " " in target:              # a title, not a code name
+            return target
+    elif target.startswith("~"):       # :func:`~os.path.join` -> join
+        target = target[1:].rsplit(".", 1)[-1]
+    else:
+        target = target.lstrip("!")    # "!" only suppresses the link
+        if role == "ref":
+            return labels.get(target.lower(), "the relevant section")
+    if role in ("pep", "rfc"):
+        number = target.split("#", 1)[0]
+        return f"{role.upper()} {number}" if number.isdigit() else target
+    return f"`{target}`" if role in _CODE_ROLES else target
+
+
+def _rst_inline(line: str, labels: dict[str, str]) -> str:
+    line = _RST_FOOTNOTE_REF_RE.sub("", line)
+    line = _RST_ROLE_RE.sub(lambda m: _rst_role(m, labels), line)
     line = _RST_LINK_RE.sub(r"[\1](\2)", line)
     line = _RST_LITERAL_RE.sub(r"`\1`", line)
-    return _RST_REF_RE.sub(lambda m: m.group(1)
+    line = _RST_REF_RE.sub(lambda m: m.group(1)
                            if m.group(0).endswith("_") else m.group(0), line)
+    return line.replace("the the relevant section", "the relevant section")
 
 
-def rst_to_markdown(text: str) -> str:
-    """Convert the common reStructuredText constructs to markdown."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8)
-    lines = lines.split("\n")
+def rst_labels(text: str) -> dict[str, str]:
+    """``.. _label:`` targets that precede a section title."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    labels: dict[str, str] = {}
+    pending: list[str] = []
+    for i, line in enumerate(lines):
+        m = _RST_LABEL_RE.match(line)
+        if m:
+            pending.append(m.group(1).strip().lower())
+        elif line.strip() and not _RST_UNDERLINE_RE.match(line):
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            if _RST_UNDERLINE_RE.match(nxt):
+                title = _rst_inline(line.strip(), {}).replace("`", "")
+                labels.update(dict.fromkeys(pending, f'"{title}"'))
+            pending = []
+    return labels
+
+
+def _rst_body(lines: list[str], levels: list[str]) -> list[str]:
     out: list[str] = []
-    levels: list[str] = []          # underline characters in order of use
     i = 0
     while i < len(lines):
         line = lines[i]
         nxt = lines[i + 1] if i + 1 < len(lines) else ""
-        # section title (optionally overlined)
+        # overlined title (the text may be indented): a level of its own
         if (_RST_UNDERLINE_RE.match(line) and i + 2 < len(lines)
                 and lines[i + 1].strip()
                 and _RST_UNDERLINE_RE.match(lines[i + 2])):
+            style = line[0] + "over"
+            if style not in levels:
+                levels.append(style)
+            level = min(levels.index(style) + 1, 6)
+            out += ["", f"{'#' * level} {lines[i + 1].strip()}", ""]
+            i += 3
+            continue
+        if _RST_DOCINFO_RE.match(line):
             i += 1
             continue
         if (line.strip() and _indent_of(line) == 0
@@ -174,37 +252,57 @@ def rst_to_markdown(text: str) -> str:
             if char not in levels:
                 levels.append(char)
             level = min(levels.index(char) + 1, 6)
-            out += ["", f"{'#' * level} {_rst_inline(line.strip())}", ""]
+            out += ["", f"{'#' * level} {line.strip()}", ""]
             i += 2
             continue
-        m = _RST_CODE_RE.match(line)
+        base = _indent_of(line)
+        m = _RST_CODE_DIRECTIVE_RE.match(line)
         if m:
-            base = len(m.group(1))
+            kind, lang = m.group(1), m.group(2).lower()
+            if kind in ("doctest", "testcode"):
+                lang = "python"         # the argument is a group name
+            elif kind in ("testoutput", "productionlist"):
+                lang = "text"
             i += 1
             while i < len(lines) and lines[i].strip().startswith(":"):
                 i += 1              # directive options
             block, i = _take_block(lines, i, base)
             if block:
-                out += _fence(block, m.group(2).lower())
+                out += _fence(block, lang)
             continue
-        if _RST_DIRECTIVE_RE.match(line):
-            directive = line.strip()
-            base = _indent_of(line)
-            if re.match(r"\.\.\s+(note|warning|tip|important|seealso|"
-                        r"versionadded|versionchanged|deprecated)::", directive):
-                out.append(_rst_inline(directive.split("::", 1)[1].strip()))
-                i += 1
-                continue
-            # images, targets, substitutions, toctree...: drop with body
-            _, i = _take_block(lines, i + 1, base)
-            continue
-        if line.rstrip().endswith("::"):
-            base = _indent_of(line)
-            block, end = _take_block(lines, i + 1, base)
+        if _RST_EXPLICIT_RE.match(line):
+            d = _RST_DIRECTIVE_RE.match(line)
+            name = d.group(1).lower() if d else ""
+            block, i = _take_block(lines, i + 1, base)
+            while block and block[0].startswith(":"):
+                block.pop(0)        # directive options
+            body = _rst_body(block, levels)
+            arg = d.group(2) if d else ""
+            if name in _DIRECTIVE_LABELS:
+                label = _DIRECTIVE_LABELS[name]
+                if name.startswith(("version", "deprecated")):
+                    arg = f"{arg.split()[0]}." if arg else ""
+                out += ["", f"{label} {arg}".rstrip(), *body, ""]
+            elif name in _OBJECT_DIRECTIVES:
+                out += ["", f"`{d.group(2)}`", "", *body, ""]
+            elif name == "rubric":
+                out += ["", f"**{arg}**", ""]
+            elif name in _CONTAINER_DIRECTIVES:
+                out += ["", *body, ""]
+            continue                # anything else is dropped with its body
+        stripped = line.rstrip()
+        if stripped.endswith("::"):
+            # in a list item, the block is indented past the item's text
+            bullet = _RST_BULLET_RE.match(line)
+            block, end = _take_block(lines, i + 1,
+                                     len(bullet.group()) if bullet else base)
             if block:
-                head = line.rstrip()[:-2].rstrip()
-                if head:
-                    out.append(_rst_inline(head) + ":")
+                head = stripped[:-2]
+                if head.strip():
+                    # "text ::" drops the marker, "text::" keeps one colon
+                    head = (head.rstrip() if head.endswith(" ")
+                            else head + ":")
+                    out.append(head)
                 out += _fence(block, "")
                 i = end
                 continue
@@ -216,9 +314,43 @@ def rst_to_markdown(text: str) -> str:
             cut = min(_indent_of(b) for b in block)
             out += _fence([b[cut:] for b in block], "python")
             continue
-        out.append(_rst_inline(line))
+        out.append(line)
         i += 1
-    return _BLANK_RUN_RE.sub("\n\n", "\n".join(out)).strip()
+    return out
+
+
+def _substitute(prose: str, subs: dict[str, str]) -> str:
+    """Apply ``|name|`` substitutions; drop RST backslash escapes."""
+    for name, value in subs.items():
+        if "|" in prose:
+            prose = re.sub(rf"\|{re.escape(name)}\|_{{0,2}}", lambda _m: value,
+                           prose)
+    if "\\" in prose:
+        prose = "".join(
+            part if part.startswith("`")
+            else re.sub(r"\\(.)", r"\1", re.sub(r"\\\s", "", part))
+            for part in _CODE_SPAN_RE.split(prose))
+    return prose
+
+
+def rst_to_markdown(text: str,
+                    labels: dict[str, str] | None = None) -> str:
+    """Convert the common reStructuredText constructs to markdown.
+
+    ``labels`` (see :func:`rst_labels`) resolves cross-file references.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8)
+    lines = lines.split("\n")
+    known = {**(labels or {}), **rst_labels(text)}
+    subs = {m.group(1): (m.group(3).strip() if m.group(2) == "replace" else "")
+            for m in _RST_SUBSTITUTION_DEF_RE.finditer(text)}
+    while lines and (not lines[0].strip() or _RST_FIELD_RE.match(lines[0])):
+        lines.pop(0)                  # file-level field list (":tocdepth:")
+    body = "\n".join(_rst_body(lines, []))
+    body = "".join(part if is_code
+                   else _substitute(_rst_inline(part, known), subs)
+                   for is_code, part in _split_fences(body))
+    return _BLANK_RUN_RE.sub("\n\n", body).strip()
 
 
 def looks_like_rst(text: str) -> bool:

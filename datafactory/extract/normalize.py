@@ -30,10 +30,11 @@ _RST_TYPES = ("text/x-rst", "text/prs.fallenstein.rst")
 _HTML_BODY_RE = re.compile(r"<(p|div|h[1-6]|article|pre)\b", re.I)
 
 
-def _to_markdown(text: str, ctype: str) -> str:
+def _to_markdown(text: str, ctype: str,
+                 labels: dict[str, str] | None = None) -> str:
     """Markdown/RST source -> clean markdown (never through the HTML parser)."""
     if ctype.startswith(_RST_TYPES) or looks_like_rst(text):
-        text = rst_to_markdown(text)
+        text = rst_to_markdown(text, labels)
     return clean_markdown(text)
 
 
@@ -58,6 +59,7 @@ def _base_record(item: RawItem) -> Record:
 
 
 _LICENSE_SOURCES = {"github": "repository_license_api",
+                    "reference": "curated_source_list",
                     "pypi": "package_metadata", "npm": "package_metadata",
                     "huggingface": "dataset_card_metadata",
                     "local": "local_configuration"}
@@ -68,7 +70,8 @@ def _license_evidence(item: RawItem) -> dict[str, str]:
     raw = str(item.meta.get("license") or "").strip()
     if not raw:
         return {}
-    return {"raw": raw[:200], "url": item.url,
+    return {"raw": raw[:200],
+            "url": str(item.meta.get("license_url") or item.url),
             "source": _LICENSE_SOURCES.get(item.provider,
                                            "provider_metadata")}
 
@@ -125,10 +128,16 @@ def split_record(rec: Record, max_chars: int) -> list[Record]:
     out = []
     total = len(chunks)
     for i, chunk in enumerate(chunks, 1):
+        # each part needs its own metadata: cleaning one part must not
+        # mark the others
         part = dataclasses.replace(
             rec, text=chunk,
             title=(f"{rec.title} (part {i}/{total})" if total > 1
-                   else rec.title))
+                   else rec.title),
+            fields=dict(rec.fields), checks=dict(rec.checks),
+            quality_scores=dict(rec.quality_scores),
+            verdict_reasons=list(rec.verdict_reasons),
+            verification_evidence=list(rec.verification_evidence))
         part.id = ""          # recompute: chunk content differs
         part.finalize()
         part.extraction = {**rec.extraction, "chunk": i, "chunks": total}
@@ -231,11 +240,14 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
     text = body.decode("utf-8", "replace")
     text = _FRONT_MATTER_RE.sub("", text, count=1)
     if is_markup:
-        text = _to_markdown(text, ctype)
+        text = _to_markdown(text, ctype, item.meta.get("rst_labels"))
     if len(text.strip()) < 80:
         return []
     rec = _base_record(item)
     rec.text = text.strip()
+    if not rec.title:
+        heading = re.match(r"#{1,3} +(.+)", rec.text)
+        rec.title = heading.group(1).strip()[:500] if heading else ""
     rec.content_type = "markdown" if is_markup \
         or text.lstrip().startswith(("#", "```")) else "text"
     rec.topic = topic

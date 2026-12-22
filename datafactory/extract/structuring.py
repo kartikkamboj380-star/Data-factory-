@@ -46,6 +46,23 @@ MIN_PROSE_CHARS = 120
 MIN_LOST_PROSE_CHARS = 80
 MAX_INSTRUCTION_CHARS = 600
 
+# In README-style sources (not curated references or local files), teaching
+# datasets skip project housekeeping: setup sections, the "this library is..."
+# introduction and questions that only make sense on their own page.
+_CONTEXT_SOURCES = frozenset({"reference", "local"})
+_SETUP_HEADING_RE = re.compile(
+    r"\b(install(ation|ing|s)?|requirements?|dependenc(y|ies)|prerequisites|"
+    r"set ?up|setting up)\b|^\W*environments?\W*$", re.I)
+_SELF_DESCRIPTION_RE = re.compile(
+    r"\bthis (project|repo(sitory)?|package|library|module|tool|software|"
+    r"collection|book|code)\b|\bsource code (for|of)\b|\bwelcome to\b|"
+    r"\bis (a|an) [\w ,+*-]{0,60}?\b(library|package|framework|toolkit|tool|"
+    r"module|implementation|wrapper|port|extension|plugin|client|sdk)\b",
+    re.I)
+_ANAPHORIC_RE = re.compile(r"\b(this|these|it)\b", re.I)
+_SHELL_TAGS = frozenset({"bash", "sh", "shell", "console", "zsh", "batch",
+                         "bat", "powershell", "ps1", "cmd", "shell-session"})
+
 
 def derive_topic_label(rec: Record, max_len: int = 80) -> str:
     """A short, content-derived topic label — never the user prompt.
@@ -242,9 +259,32 @@ def _literal_qa(rec: Record, text: str) -> list[Record]:
     return out
 
 
+def _has_program_code(section: Section) -> bool:
+    """A substantial code block that is not just shell commands."""
+    from ..quality.content_analysis import detect_code_language
+    for block in section.blocks:
+        if not _qualifies(block):
+            continue
+        lang = block.lang.lower() or detect_code_language(block.code)[0]
+        if lang not in _SHELL_TAGS:
+            return True
+    return False
+
+
+def _is_housekeeping(section: Section, preamble: bool) -> bool:
+    """Setup notes, or a project's description of itself (README sources)."""
+    if _has_program_code(section):
+        return False
+    if any(_SETUP_HEADING_RE.search(title) for title in section.path):
+        return True
+    return preamble and bool(_SELF_DESCRIPTION_RE.search(
+        section.text(include_heading=False)))
+
+
 def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
                       chunk_max: int = CHUNK_MAX_CHARS,
-                      chunk_min: int = CHUNK_MIN_CHARS) -> list[Record]:
+                      chunk_min: int = CHUNK_MIN_CHARS,
+                      teaching: bool = False) -> list[Record]:
     """Expand a cleaned document record into typed structured records.
 
     Question headings become QA records, code sections become code records
@@ -252,7 +292,9 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
     Returns ``[rec]`` when the document is a single small section, and ``[]``
     when every section was housekeeping or link lists (counted in
     ``rec.checks["dropped_sections"]``).  Never raises; provenance, license
-    and quality metadata are inherited.
+    and quality metadata are inherited.  With ``teaching``, README-style
+    sources also lose setup notes, self-descriptions and context-free
+    questions.
     """
     from ..quality.content_analysis import classify_difficulty, trim_incomplete
     text = rec.text or ""
@@ -269,6 +311,10 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
             return pairs
 
     base_topic = derive_topic_label(rec)
+    readme = teaching and rec.source_provider not in _CONTEXT_SOURCES
+    # the introduction of a multi-section document: everything before H2
+    preamble_end = next((i for i, s in enumerate(sections) if s.level >= 2),
+                        0)
     children: list[Record] = []
     pending: list[Section] = []
     dropped: Counter = Counter()
@@ -301,7 +347,12 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
             flush_prose()
             dropped["boilerplate_section"] += bool(section.blocks)
             continue
-        if section.heading.endswith("?") and len(section.heading) >= 12:
+        if readme and _is_housekeeping(section, i <= preamble_end):
+            flush_prose()
+            dropped["project_housekeeping"] += bool(section.blocks)
+            continue
+        if (section.heading.endswith("?") and len(section.heading) >= 12
+                and not (readme and _ANAPHORIC_RE.search(section.heading))):
             # the answer is the section including its subsections
             parts = [section.text(include_heading=False)]
             end = i
