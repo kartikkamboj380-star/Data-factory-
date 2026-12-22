@@ -455,3 +455,13 @@ def test_a_rule_and_its_subsections_stay_together():
                                 chunk_max=600)
     assert [("Definition" in r.text) and ("Decision" in r.text)
             for r in records] == [True, True]
+
+
+def test_dangling_lead_ins_are_trimmed():
+    text = ("## Raising\n\nThe raise statement forces an exception to occur, "
+            "and the program stops unless something handles it.\n\n"
+            "```python\nraise NameError('HiThere')\n```\n\nThe argument is "
+            "the exception to raise. A class is instantiated for you:\n")
+    [rec] = structure_records(_doc(text, "reference"), teaching=True,
+                              example_language="python")
+    assert rec.text.rstrip().endswith("The argument is the exception to raise.")

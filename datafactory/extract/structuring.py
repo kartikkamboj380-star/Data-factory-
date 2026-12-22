@@ -324,6 +324,7 @@ def _code_examples(section: Section) -> list[tuple[str, Block, str]] | None:
                 unused.append(after[0])
                 explanation = ""
         unused += after[1:] if is_last else after[1:-1]
+        explanation = _drop_dangling_tail(explanation)
         if outputs[i]:
             explanation = "\n\n".join(
                 ["Output:", *outputs[i], explanation]).strip()
@@ -398,7 +399,25 @@ def _code_child(rec: Record, section: Section, example: tuple[str, Block, str],
 
 # trailing headings or bold labels whose content went elsewhere
 _ORPHAN_TAIL_RE = re.compile(
-    r"(?:\n[ \t]*\n {0,3}(?:#{1,6} [^\n]*|\*\*[^*\n]+\*\*))+\s*\Z")
+    r"(?:\n[ \t]*\n {0,3}(?:#{1,6} [^\n]*|\*\*[^*\n]+\*\*|\*[^*\n]+:\*))+\s*\Z")
+_SENTENCE_GAP_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\"'(])")
+
+
+def _drop_dangling_tail(body: str) -> str:
+    """Drop headings, labels and lead-in sentences ("... like this:") that
+    introduce something no longer there."""
+    while body.count("```") % 2 == 0:
+        trimmed = _ORPHAN_TAIL_RE.sub("", body).rstrip()
+        if trimmed.endswith(":"):
+            head, _, last = trimmed.rpartition("\n\n")
+            if not re.search(r"(?m)^\s*([-*+|]|\d+\.)\s", last):
+                gaps = list(_SENTENCE_GAP_RE.finditer(last))
+                last = last[:gaps[-1].start()] if gaps else ""
+                trimmed = f"{head}\n\n{last}".strip()
+        if trimmed == body:
+            break
+        body = trimmed
+    return body
 
 
 def _rule_path(section: Section) -> tuple[str, ...]:
@@ -461,8 +480,7 @@ def _doc_chunks(sections: list[Section], chunk_max: int,
         merged.append((path, body))
     chunks, dropped = [], Counter()
     for path, body in merged:
-        if body.count("```") % 2 == 0:
-            body = _ORPHAN_TAIL_RE.sub("", body)
+        body = _drop_dangling_tail(body)
         if is_link_list(body):
             dropped["link_list"] += 1
         elif len(body) < chunk_min:
@@ -679,6 +697,7 @@ def structure_records(rec: Record, min_prose: int = MIN_PROSE_CHARS,
         rec.checks["dropped_sections"] = {"readme_without_code": 1}
         return []
     if rec.record_type == "document" and len(text) >= min_prose:
+        rec.text = _drop_dangling_tail(rec.text)
         rec.record_type = "docs_chunk"
         if not rec.topic or any(s.heading for s in sections):
             rec.topic = derive_topic_label(rec)

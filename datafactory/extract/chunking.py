@@ -209,10 +209,11 @@ def _is_signature(block: Block) -> bool:
 
 
 def _leads_on(block: Block, following: Block) -> bool:
-    """Whether ``block`` belongs with what follows it."""
+    """Whether ``block`` belongs with what follows it: an API signature, or a
+    paragraph ending in ":" (a list, table, code or signature follows)."""
     if _is_signature(block):
         return True
-    return (following.kind == "code" and block.kind == "prose"
+    return (bool(following) and block.kind == "prose"
             and block.text.rstrip().endswith(":"))
 
 
