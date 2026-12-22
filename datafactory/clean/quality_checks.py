@@ -24,6 +24,10 @@ REPLACEMENT_CHAR = "\ufffd"
 # writing-system names accepted in language gates (quality.language._SCRIPTS)
 _KNOWN_SCRIPTS = frozenset(name for name, _ in _SCRIPTS)
 
+# best-effort script -> language-code label when no code detector ran
+_SCRIPT_TO_CODE = {"latin": "en", "cyrillic": "ru", "arabic": "ar",
+                   "devanagari": "hi", "bengali": "bn"}
+
 # ------------------------------------------------------------ text patterns
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _WS_RE = re.compile(r"[ \t]{2,}")
@@ -340,9 +344,12 @@ def check_language(text: str, allowed: list[str], res: CheckResult) -> CheckResu
         script = LANGUAGE_SCRIPT.get(code, "")
         if script and script in requested_scripts:
             return res
-        if script and script in allowed_scripts and ld is None:
-            # script-level rescue only: without an independent confident
-            # code detection, same-script languages cannot be separated
+        if script and script in allowed_scripts and conf < 0.5:
+            # script-level rescue only for WEAK code evidence (conf < 0.5,
+            # langdetect unavailable or inconclusive): when the profile
+            # layer is confident the code mismatch is a decision, not an
+            # ambiguity -- a confident "es" must not pass an "en" request
+            # just because both are Latin-script.
             return res
         if script:
             res.meta["dominant_script"] = script
@@ -355,6 +362,11 @@ def check_language(text: str, allowed: list[str], res: CheckResult) -> CheckResu
         # empty / gibberish text.
         return res
     res.meta["dominant_script"] = script
+    # best-effort code label for the report/meta trail (script -> most
+    # common language; cannot separate languages sharing the script)
+    prev = res.meta.get("detected_language")
+    if not prev or prev == "unknown":
+        res.meta["detected_language"] = _SCRIPT_TO_CODE.get(script)
     if script not in allowed_scripts:
         res.fail("language_not_allowed")
         return res
