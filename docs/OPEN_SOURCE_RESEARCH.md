@@ -15,6 +15,8 @@ compatible with this repo's MIT license.
 | [AllenAI Dolma](https://github.com/allenai/dolma) | 1.2.1 | Apache-2.0 | pretraining corpus curation (taggers, dedup, PII redaction toolkit) | **ideas only, no dependency** | AWS-oriented toolchain; heavyweight for a CPU-light base. Idea reused conceptually: per-record quality *taggers* (our `content_analysis` checks are structured like Dolma taggers: cheap, independent, evidence-recording) and separate exact/near-dup reporting. |
 | [NVIDIA NeMo Curator](https://github.com/NVIDIA/NeMo-Curator) | 1.4.0 | Apache-2.0 | GPU-accelerated curation (fuzzy dedup, quality classifiers) | **deferred** | no GPU hardware in this environment → cannot benchmark honestly (spec: never claim unmeasured GPU benefit). The `gpu` extra stays reserved; fallback semantics tested (`test_i16`). |
 | [Argilla Distilabel](https://github.com/argilla-io/distilabel) | 1.5.3 | Apache-2.0 | LLM-based instruction-dataset generation & judging | **rejected for now** | requires an LLM server; our quality gates are rule/evidence-based and deterministic. Revisit only for optional LLM-assisted subtopic routing with explicit provenance of generated content. |
+| [Cleanlab](https://github.com/cleanlab/cleanlab) | 2.9.x | Apache-2.0 | data-centric issue detection: label errors (Confident Learning), outliers, near-duplicates via Datalab, issue scores for review prioritisation | **ideas only, no dependency** | its detectors need `pred_probs` from a trained model; the default collection pipeline has none (keeping the base install CPU-light and model-free). Idea reused: *rank issues by confidence and review the low-confidence slice first* — our quarantine reports carry per-record reason codes and evidence so a reviewer can triage instead of re-auditing everything; the gold evaluation set (quality/golden.py) plays the same "measure the measurer" role as Datalab's audit report. |
+| [Argilla](https://github.com/argilla-io/argilla) | 2.x | Apache-2.0 | human review platform: guidelines, suggestion scores, Draft/Discarded states, disagreement filtering | **ideas only, no dependency** | a server platform, out of scope for a CLI pipeline. Idea reused: every rejected/quarantined record keeps its original content + machine-readable reasons (a reviewable queue on disk) instead of silent deletion, mirroring Argilla's Draft/Discarded accounting. |
 
 ## Component-level candidates
 
@@ -31,7 +33,17 @@ compatible with this repo's MIT license.
 
 ## Rejected / avoided
 
-* **Non-deterministic language detectors** (langdetect) — reproducibility requirement.
+* **Unseeded probabilistic detectors of any kind** — reproducibility requirement.
+  (langdetect is used only with `DetectorFactory.seed = 42`, which makes its
+  output deterministic; see the table above. The dependency-free word-profile
+  detector in `quality/language.py` is the primary layer, so the package also
+  works without langdetect.)
+* **Probabilistic filters that silently delete records** (Bloom-filter dedup
+  à la Dolma's Rust bloom) — a Bloom false positive can collapse a genuinely
+  unique record. Our near-dup path uses LSH bands only for *candidate
+  generation* and confirms every candidate with exact Jaccard similarity
+  before anything is dropped (`clean/dedup.py`), and quarantines keep
+  `duplicate_of` provenance.
 * **Any dependency that downloads models at import time** — the spec forbids
   model downloads for basic cleaning; our checks are pure compiled regexes.
 * **License-incompatible combinations** — all adopted licenses (Apache-2.0,
@@ -40,6 +52,7 @@ compatible with this repo's MIT license.
 ## Tested versions (this environment)
 
 Python 3.11.2 · trafilatura 2.4.0 · datatrove 0.11.0 · datasketch 2.1.0 ·
-duckdb 2.0.1 · pyarrow 27.0.0 · httpx (base) · pytest 8.x.  CPU-only
+duckdb 2.0.1 · pyarrow 27.0.0 · langdetect 1.0.9 (seeded) · httpx (base) ·
+pytest 8.x.  CPU-only
 operation (no torch / no nemo-curator installed) is asserted by
 `tests/test_speed_quality_v04.py::test_i15_cpu_only_imports_clean`.
