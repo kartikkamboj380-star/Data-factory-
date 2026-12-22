@@ -57,6 +57,22 @@ def _base_record(item: RawItem) -> Record:
     return rec
 
 
+_LICENSE_SOURCES = {"github": "repository_license_api",
+                    "pypi": "package_metadata", "npm": "package_metadata",
+                    "huggingface": "dataset_card_metadata",
+                    "local": "local_configuration"}
+
+
+def _license_evidence(item: RawItem) -> dict[str, str]:
+    """Where a license statement came from (kept even if unrecognised)."""
+    raw = str(item.meta.get("license") or "").strip()
+    if not raw:
+        return {}
+    return {"raw": raw[:200], "url": item.url,
+            "source": _LICENSE_SOURCES.get(item.provider,
+                                           "provider_metadata")}
+
+
 def extract_records_from_raw(item: RawItem, topic: str = "",
                              max_chunk_chars: int = 180_000) -> list[Record]:
     """Dispatch by content type / payload shape. Never raises.
@@ -75,7 +91,10 @@ def extract_records_from_raw(item: RawItem, topic: str = "",
         return [rec]
     out: list[Record] = []
     repo_language = str(item.meta.get("language") or "")
+    evidence = _license_evidence(item)
     for rec in records:
+        if evidence:
+            rec.extraction.setdefault("license_evidence", evidence)
         if repo_language:
             # a repository's *programming* language, not the text's language
             rec.extraction.setdefault("repo_language", repo_language)

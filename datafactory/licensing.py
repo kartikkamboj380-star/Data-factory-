@@ -41,6 +41,7 @@ KNOWN_SPDX = {
     "FTL", "libpng-2.0", "curl", "BSD-Source-Code", "bzip2-1.0.6",
     "OLDAP-2.8", "Unicode-DFS-2016", "Unicode-3.0", "UPL-1.0", "MIT-CMU",
     "GPL-2.0", "GPL-3.0", "LGPL-2.1", "LGPL-3.0", "AGPL-3.0",
+    "BSL-1.0",
 }
 
 # SPDX text fingerprints: distinctive phrases -> SPDX id
@@ -68,70 +69,116 @@ _COPYLEFT = {"GPL", "LGPL", "AGPL", "MPL", "CDDL", "EPL", "EUPL", "CECILL"}
 _NON_COMMERCIAL = ("CC-BY-NC", "CC-BY-NC-SA", "CC-BY-NC-ND")
 
 
-def normalize_license(raw: str) -> str:
-    """Return a normalized SPDX identifier or ``''`` (unknown).
+_SPDX_BY_LOWER = {spdx.lower(): spdx for spdx in KNOWN_SPDX}
 
-    Handles: exact SPDX ids, "MIT License" style names, comma/AND/OR
-    expressions with known parts, and full license texts.  Unknown input
-    yields '' (never a guess); callers store 'unknown'.
+# names as they appear in registry metadata and trove classifiers, after
+# _simplify() (lower case, "the"/"license"/"version" and punctuation removed)
+_ALIASES = {
+    "mit": "MIT", "expat": "MIT", "mit/x11": "MIT", "x11/mit": "MIT",
+    "apache": "Apache-2.0", "apache 2": "Apache-2.0",
+    "apache 2 0": "Apache-2.0", "apache2": "Apache-2.0",
+    "apache2 0": "Apache-2.0", "asl 2 0": "Apache-2.0",
+    "apache 1 1": "Apache-1.1",
+    "bsd": "BSD-3-Clause", "new bsd": "BSD-3-Clause",
+    "modified bsd": "BSD-3-Clause", "revised bsd": "BSD-3-Clause",
+    "3 clause bsd": "BSD-3-Clause", "bsd 3": "BSD-3-Clause",
+    "bsd 3 clause": "BSD-3-Clause", "bsd new": "BSD-3-Clause",
+    "simplified bsd": "BSD-2-Clause", "freebsd": "BSD-2-Clause",
+    "2 clause bsd": "BSD-2-Clause", "bsd 2": "BSD-2-Clause",
+    "bsd 2 clause": "BSD-2-Clause", "zero clause bsd": "0BSD",
+    "isc": "ISC", "iscl": "ISC", "zlib": "Zlib", "zlib/libpng": "Zlib",
+    "mpl": "MPL-2.0", "mpl 2": "MPL-2.0", "mpl 2 0": "MPL-2.0",
+    "mozilla public 2 0": "MPL-2.0", "mozilla public 2": "MPL-2.0",
+    "mozilla public 2 0 mpl 2 0": "MPL-2.0",
+    "mpl 1 1": "MPL-1.1", "epl 2 0": "EPL-2.0", "epl 1 0": "EPL-1.0",
+    "eclipse public 2 0": "EPL-2.0",
+    "psf": "PSF-2.0", "psf 2": "PSF-2.0", "psfl": "PSF-2.0",
+    "python software foundation": "PSF-2.0",
+    "unlicense": "Unlicense", "cc0": "CC0-1.0", "cc0 1 0": "CC0-1.0",
+    "cc0 1 0 universal": "CC0-1.0",
+    "cc0 1 0 universal public domain dedication": "CC0-1.0",
+    "artistic 2 0": "Artistic-2.0", "boost 1 0": "BSL-1.0",
+    "bsl 1 0": "BSL-1.0", "wtfpl": "WTFPL",
+}
+
+# GNU family: "GPLv3+", "GNU Lesser General Public License v2.1 (LGPLv2.1)"
+_GNU_RE = re.compile(
+    r"^(?:gnu\s+)?(?P<kind>affero|lesser|library)?\s*"
+    r"(?:general\s+public(?:\s+license)?|(?P<abbr>[al]?gpl))\s*"
+    r"(?:-|,)?\s*(?:version\s*|v\.?\s*)?(?P<ver>[123](?:\.\d)?)?"
+    r"(?P<later>\s*\+|\s*-?\s*or[- ]later|\s+or\s+later(?:\s+version)?)?"
+    r"(?P<only>\s*-?\s*only)?"
+    r"(?:\s*\([al]?gpl[- ]?v?[123.]*\+?\))?$", re.I)
+_MAX_NAME_CHARS = 100        # longer values are license texts or notices
+
+
+def _simplify(name: str) -> str:
+    s = name.lower()
+    s = re.sub(r"\([^)]*\)", " ", s) if s.count("(") == 1 else s
+    s = re.sub(r"\b(the|licen[cs]ed?|version|software(?!\s+foundation))\b",
+               " ", s)
+    s = re.sub(r"(?<![a-z])v(?=\d)", " ", s)
+    s = re.sub(r"[-_.,()]+", " ", s)
+    return " ".join(s.split())
+
+
+def _normalize_name(name: str) -> str:
+    """One license name -> SPDX id, '' when not recognised."""
+    name = name.strip().strip("\"'")
+    if not name:
+        return ""
+    exact = _SPDX_BY_LOWER.get(name.lower())
+    if exact:
+        return exact
+    m = _GNU_RE.match(re.sub(r"\s+", " ", re.sub(r"^the\s+", "", name,
+                                                  flags=re.I)))
+    if m:
+        abbr = (m["abbr"] or "").lower()
+        kind = (m["kind"] or "").lower()
+        family = ("AGPL" if abbr == "agpl" or kind == "affero" else
+                  "LGPL" if abbr == "lgpl" or kind in ("lesser", "library")
+                  else "GPL")
+        if not m["ver"]:
+            return ""               # "GPL" alone does not say which one
+        ver = m["ver"] if "." in m["ver"] else m["ver"] + ".0"
+        suffix = "or-later" if m["later"] else "only"
+        cand = f"{family}-{ver}-{suffix}"
+        return cand if cand in KNOWN_SPDX else ""
+    simple = _simplify(name)
+    if simple in _ALIASES:
+        return _ALIASES[simple]
+    return _SPDX_BY_LOWER.get(simple.replace(" ", "-"), "")
+
+
+def normalize_license(raw: str) -> str:
+    """Return a normalized SPDX identifier/expression or ``''`` (unknown).
+
+    Handles SPDX ids and expressions (``OR`` / ``AND`` are kept: a choice is
+    not a conjunction), the names used by registries and trove classifiers,
+    comma-separated lists (read conservatively as ``AND``) and full license
+    texts.  Anything else — including "UNKNOWN", proprietary notices and
+    expressions with an unrecognised part — yields '' (never a guess).
     """
     s = (raw or "").strip()
-    if not s:
+    # "License :: OSI Approved :: MIT License" -> "MIT License"
+    if s.startswith("License ::"):
+        s = s.split("::")[-1].strip()
+    if not s or s.upper() in ("UNKNOWN", "NOASSERTION", "NONE"):
         return ""
-    if s.upper() in ("UNKNOWN", "NOASSERTION", "NONE"):
+    if len(s) <= _MAX_NAME_CHARS and "\n" not in s:
+        single = _normalize_name(s)
+        if single:
+            return single
+        expr = s[1:-1] if s.startswith("(") and s.endswith(")") else s
+        for splitter, joiner in ((r"\s+OR\s+", " OR "),
+                                 (r"\s+AND\s+|\s*[,;]\s*", " AND ")):
+            parts = re.split(splitter, expr)
+            if len(parts) > 1:
+                known = [_normalize_name(part) for part in parts]
+                if all(known):
+                    return joiner.join(dict.fromkeys(known))
+                return ""
         return ""
-    # exact SPDX match
-    if s in KNOWN_SPDX:
-        return s
-    compact = re.sub(r"\s+", " ", s)
-    # compound expressions first ("MIT OR Apache-2.0", "MIT, Apache-2.0")
-    parts = re.split(r"\s*(?:,|\bAND\b|\bOR\b)\s*", compact, flags=re.I)
-    if len(parts) > 1:
-        known_parts = []
-        for part in parts[:5]:
-            if part.strip() and part.strip() != compact:
-                norm = normalize_license(part)
-                if norm and norm not in known_parts:
-                    known_parts.append(norm)
-        if known_parts:
-            return " AND ".join(known_parts)
-    # "MIT License", "The Apache License", "BSD 3-Clause", "Apache 2.0"...
-    m = re.match(
-        r"^(the\s+)?(mit|isc|apache|bsd|gpl|lgpl|agpl|mpl|epl|cddl|gnu|"
-        r"unlicense)\b[^0-9]*([0-9][0-9.]*)?", compact, re.I)
-    if m:
-        head = m.group(2).upper()
-        ver = (m.group(3) or "").rstrip(".")
-        if ver and not ver.endswith(".0") and "." not in ver:
-            ver += ".0"
-
-        def _ver_family(prefix: str, default: str) -> str:
-            if not ver:
-                return default
-            cand = f"{prefix}-{ver}-only"
-            if cand in KNOWN_SPDX:
-                return cand
-            cand2 = f"{prefix}-{ver}"
-            return cand2 if cand2 in KNOWN_SPDX else default
-
-        candidates = {
-            "MIT": "MIT", "ISC": "ISC", "UNLICENSE": "Unlicense",
-            "APACHE": "Apache-2.0" if (not ver or ver.startswith("2"))
-            else "Apache-1.1",
-            "BSD": "BSD-3-Clause" if (not ver or ver.startswith("3"))
-            else "BSD-2-Clause",
-            "GPL": _ver_family("GPL", "GPL-3.0-only"),
-            "LGPL": _ver_family("LGPL", "LGPL-3.0-only"),
-            "AGPL": _ver_family("AGPL", "AGPL-3.0-only"),
-            "MPL": "MPL-2.0" if not ver else _ver_family("MPL", "MPL-2.0"),
-            "EPL": "EPL-2.0" if not ver else _ver_family("EPL", "EPL-2.0"),
-            "CDDL": "CDDL-1.0" if not ver else _ver_family("CDDL", "CDDL-1.0"),
-            "GNU": _ver_family("GPL", "GPL-3.0-only"),
-        }
-        if head in candidates:
-            cand = candidates[head]
-            if cand in KNOWN_SPDX:
-                return cand
     # full license text
     for spdx, pattern in _TEXT_FINGERPRINTS:
         if pattern.search(s):
@@ -139,9 +186,19 @@ def normalize_license(raw: str) -> str:
     return ""
 
 
+_FAMILY_ORDER = ("public-domain", "permissive", "copyleft",
+                 "non-commercial", "unknown")      # least restrictive first
+
+
 def license_family(spdx: str) -> str:
-    """Coarse family: permissive | copyleft | non-commercial | unknown."""
+    """Coarse family: public-domain | permissive | copyleft | non-commercial |
+    unknown.  ``A OR B`` offers a choice (least restrictive applies), ``A AND
+    B`` binds both (most restrictive applies)."""
     s = (spdx or "").strip()
+    for joiner, pick in ((" OR ", min), (" AND ", max)):
+        if joiner in s:
+            return pick((license_family(part) for part in s.split(joiner)),
+                        key=_FAMILY_ORDER.index)
     if not s or s == "unknown":
         return "unknown"
     if any(s.startswith(nc) for nc in _NON_COMMERCIAL):
