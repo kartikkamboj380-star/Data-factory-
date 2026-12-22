@@ -30,12 +30,23 @@ def tokens(text: str) -> set[str]:
     return set(_WORD_RE.findall(text.lower()))
 
 
-def jaccard(a: set, b: Collection) -> float:
-    """``b`` may be any collection of distinct items (e.g. a stored array)."""
+def jaccard(a: set, b: Collection, threshold: float | None = None) -> float:
+    """``b`` may be any collection of distinct items (e.g. a stored array).
+
+    With ``threshold``, pairs whose size ratio already proves a lower
+    Jaccard bound below it short-circuit to 0.0 without the intersection:
+    ``|A&B| <= min(|A|,|B|)`` and ``|AuB| >= max(|A|,|B|)``, so
+    ``J < min/max`` whenever the sizes are too far apart.  Exactness is
+    preserved -- a skipped pair can never reach the threshold.
+    """
     if not a or not b:
         return 0.0
+    la, lb = len(a), len(b)
+    if threshold is not None and (la < lb and la < threshold * lb
+                                  or lb < la and lb < threshold * la):
+        return 0.0
     inter = len(a.intersection(b))
-    return inter / (len(a) + len(b) - inter)
+    return inter / (la + lb - inter)
 
 
 _EMPTY = 1 << 32          # above every 32-bit hash value
@@ -137,7 +148,7 @@ class MinHasher:
             if hit == record_id:
                 continue
             other = index.get_tokens(hit)
-            if other and jaccard(toks, other) >= threshold:
+            if other and jaccard(toks, other, threshold) >= threshold:
                 return hit
             # band collision without true similarity -> not a duplicate
         index.add_bands(bands, record_id, kind)
