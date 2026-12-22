@@ -3,24 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+import random
 import sqlite3
+import statistics
 
 from datafactory.clean import CleanPipeline
-from datafactory.clean.dedup import MinHasher, tokens
+from datafactory.clean.dedup import MinHasher, jaccard, tokens
 from datafactory.config import QualityConfig
 from datafactory.records import Record
 from datafactory.storage import DedupIndex
 
 
 def _reference_signature(hasher: MinHasher, text: str) -> list[int]:
-    """The v0.4.0 definition: min over (a*h + b) mod 2^64 per permutation."""
+    """min over ((a*h + b) mod 2^64) >> 32, per permutation."""
     hs = tokens(text)
     if not hs:
         return [0] * hasher.num_perm
     values = [int(hashlib.md5(t.encode()).hexdigest()[:16], 16) for t in hs]
     mask = (1 << 64) - 1
-    return [min((a * th + b) & mask for th in values)
-            for a, b in zip(hasher._a, hasher._b)]
+    return [min(((a * th + b) & mask) >> 32 for th in values)
+            for a, b in hasher._pairs]
 
 
 def test_signature_matches_reference_definition():
@@ -46,6 +48,50 @@ def test_signature_is_unaffected_by_a_full_token_cache():
     assert len(hasher._cache) == 3
 
 
+def _pair(rng: random.Random, similarity: float) -> tuple[str, str]:
+    """Two 150-token texts whose token sets have ~the given Jaccard."""
+    words = rng.sample(range(100_000), 300)
+    shared = int(150 * 2 * similarity / (1 + similarity))
+    common, rest = words[:shared], words[shared:]
+    only = 150 - shared
+    a = common + rest[:only]
+    b = common + rest[only:2 * only]
+    return (" ".join(f"w{w}" for w in a), " ".join(f"w{w}" for w in b))
+
+
+def test_estimate_has_the_error_of_independent_permutations():
+    """v0.4.0's 64 permutations were all multiples of one linear function
+    (sd ~0.13 instead of ~0.05), so it deleted distinct records."""
+    hasher = MinHasher()
+    rng = random.Random(1)
+    errors = []
+    for _ in range(200):
+        a, b = _pair(rng, 0.7)
+        true = jaccard(tokens(a), tokens(b))
+        est = hasher.similarity(hasher.signature(a), hasher.signature(b))
+        errors.append(est - true)
+    assert abs(statistics.mean(errors)) < 0.02
+    assert statistics.pstdev(errors) < 0.075       # binomial: ~0.057
+
+
+def test_near_duplicates_are_confirmed_on_exact_similarity(tmp_path):
+    hasher = MinHasher()
+    index = DedupIndex(tmp_path / "d.db")
+    rng = random.Random(2)
+    false_positives = missed = 0
+    for i in range(150):
+        below = i % 2 == 0
+        a, b = _pair(rng, 0.78 if below else 0.9)
+        assert hasher.find_near_dup(index, a, f"a{i}") is None
+        hit = hasher.find_near_dup(index, b, f"b{i}")
+        if below:
+            false_positives += hit is not None
+        else:
+            missed += hit != f"a{i}"
+    assert false_positives == 0
+    assert missed == 0
+
+
 def test_band_lookup_uses_the_primary_key(tmp_path):
     index = DedupIndex(tmp_path / "d.db")
     index.add_bands(["x"] * 16, "r1")
@@ -69,7 +115,7 @@ def test_dissimilar_bucket_neighbour_does_not_hide_a_duplicate(tmp_path):
 
     # an unrelated record occupies the first bucket of the incoming text
     index.add_bands([bands[0]], "unrelated")
-    index.set_signature("unrelated", [1] * hasher.num_perm)
+    index.set_tokens("unrelated", {1, 2, 3})
     assert hasher.find_near_dup(index, text, "original") is None
     assert hasher.find_near_dup(index, near, "copy") == "original"
 

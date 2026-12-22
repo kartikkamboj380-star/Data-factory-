@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from array import array
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -212,8 +213,8 @@ class DedupIndex:
                 band TEXT NOT NULL, sig TEXT NOT NULL, record_id TEXT NOT NULL,
                 PRIMARY KEY (band, sig)
             );
-            CREATE TABLE IF NOT EXISTS signatures (
-                record_id TEXT PRIMARY KEY, sig BLOB NOT NULL
+            CREATE TABLE IF NOT EXISTS token_sets (
+                record_id TEXT PRIMARY KEY, hashes BLOB NOT NULL
             );
             """
         )
@@ -271,26 +272,25 @@ class DedupIndex:
                 [(f"{kind}{i}", sig, record_id) for i, sig in enumerate(bands)])
             self._written()
 
-    def set_signature(self, record_id: str, sig: list[int]) -> None:
-        import struct
-        blob = struct.pack(f"<{len(sig)}Q", *sig)
+    def set_tokens(self, record_id: str, hashes: set[int]) -> None:
+        """Store a record's 32-bit token hashes (for exact verification)."""
+        blob = array("I", sorted(hashes)).tobytes()
         with self._lock:
             self._conn.execute(
-                "INSERT OR REPLACE INTO signatures(record_id, sig) VALUES (?,?)",
-                (record_id, blob))
+                "INSERT OR REPLACE INTO token_sets(record_id, hashes)"
+                " VALUES (?,?)", (record_id, blob))
             self._written()
 
-    def get_signature(self, record_id: str) -> list[int] | None:
-        import struct
+    def get_tokens(self, record_id: str) -> set[int] | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT sig FROM signatures WHERE record_id=?",
+                "SELECT hashes FROM token_sets WHERE record_id=?",
                 (record_id,)).fetchone()
         if not row:
             return None
-        blob: bytes = row[0]
-        n = len(blob) // 8
-        return list(struct.unpack(f"<{n}Q", blob))
+        hashes = array("I")
+        hashes.frombytes(row[0])
+        return set(hashes)
 
     def counts(self) -> dict[str, int]:
         with self._lock:
