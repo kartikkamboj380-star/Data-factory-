@@ -323,8 +323,8 @@ def _substitute(prose: str, subs: dict[str, str]) -> str:
     """Apply ``|name|`` substitutions; drop RST backslash escapes."""
     for name, value in subs.items():
         if "|" in prose:
-            prose = re.sub(rf"\|{re.escape(name)}\|_{{0,2}}", lambda _m: value,
-                           prose)
+            prose = re.sub(rf"\|{re.escape(name)}\|_{{0,2}}",
+                           lambda _m, v=value: v, prose)
     if "\\" in prose:
         prose = "".join(
             part if part.startswith("`")

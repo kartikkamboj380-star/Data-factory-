@@ -9,7 +9,8 @@ import json
 from datafactory.discovery.base import RawItem
 from datafactory.extract import extract_records_from_raw
 from datafactory.extract.html_extract import extract_main_content
-from datafactory.extract.markup import clean_markdown, rst_to_markdown
+from datafactory.extract.markup import (clean_markdown, rst_labels,
+                                        rst_to_markdown)
 from datafactory.quality.content_analysis import trim_incomplete
 
 CODE = ("def total(items):\n"
@@ -120,3 +121,42 @@ def test_plain_text_starting_with_a_bracket_is_not_dropped_as_bad_json():
     text = "[notes] " + "Lists are ordered and mutable collections. " * 4
     [rec] = extract_records_from_raw(_item(text, "text/plain"))
     assert rec.text == text.strip()
+
+
+def test_rst_references_and_roles_read_as_text():
+    other = (".. _tut-match:\n\nmatch Statements\n================\n\nBody.\n")
+    page = ("Intro\n-----\n\nSee :ref:`tut-match` and "
+            ":ref:`the details <tut-match>`, :mod:`asyncio`,\n"
+            ":func:`~os.path.join`, :class:`!Foo` and :pep:`8`.\n")
+    out = rst_to_markdown(page, rst_labels(other))
+    assert 'See "match Statements" and the details, `asyncio`,' in out
+    assert "`join`, `Foo` and PEP 8." in out
+
+
+def test_rst_directives_substitutions_and_list_code():
+    page = ("Usage\n=====\n\n:Author: Someone\n\n.. note::\n\n"
+            "   Keep it small.\n\n.. index:: single: thing\n\n"
+            ".. topic:: Abstract\n\n   Summary text.\n\n"
+            "- A list item with an example::\n\n     x = 1\n\n"
+            "|Badge| NumPy >= |V|.\n\n"
+            ".. |Badge| image:: https://example.org/b.svg\n"
+            ".. |V| replace:: 1.2\n")
+    out = rst_to_markdown(page)
+    assert "Keep it small." in out and "Summary text." in out
+    assert "```python\nx = 1\n```" in out
+    assert "NumPy >= 1.2." in out
+    for noise in ("Author", "index::", "single:", "|Badge|", "|V|", "b.svg"):
+        assert noise not in out
+
+
+def test_overlined_titles_keep_their_text():
+    page = ("**********************\n  Programming Guide\n"
+            "**********************\n\nWhat is it?\n===========\n\nText.\n")
+    out = rst_to_markdown(page)
+    assert out.startswith("# Programming Guide")
+    assert "## What is it?" in out and "***" not in out
+
+
+def test_empty_links_are_removed():
+    out = clean_markdown("See [](https://x.org) the <a href='u'></a>guide.\n")
+    assert "](" not in out and "guide" in out

@@ -12,11 +12,11 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from typing import Any
 
 from ...extract.markup import rst_labels
-from ..base import (DiscoveryContext, RawItem, SourceProvider,
-                    register_provider)
+from ..base import DiscoveryContext, RawItem, SourceProvider, register_provider
 from ..reference_sources import matching_sources
 from .github_provider import API, _headers
 
