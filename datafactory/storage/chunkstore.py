@@ -179,9 +179,17 @@ class DedupIndex:
 
     * exact keys: sha256 of normalized text
     * near-dup keys: MinHash band signatures (insert-only LSH lookup)
+
+    ``kind`` separates document-level entries from typed-record entries, so a
+    structured child is never compared with the document it was cut from.
+
+    With ``autocommit=False`` writes stay in one open transaction until
+    :meth:`commit`.  The orchestrator commits only after the records they
+    describe are on disk, so a crash can never leave the index claiming data
+    that was lost.
     """
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, autocommit: bool = True):
         import sqlite3
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -204,6 +212,19 @@ class DedupIndex:
         )
         self._conn.commit()
         self._lock = threading.Lock()
+        self.autocommit = autocommit
+
+    def _written(self) -> None:
+        if self.autocommit:
+            self._conn.commit()
+
+    def commit(self) -> None:
+        with self._lock:
+            self._conn.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            self._conn.rollback()
 
     def seen_exact(self, key: str) -> str | None:
         with self._lock:
@@ -216,27 +237,32 @@ class DedupIndex:
             self._conn.execute(
                 "INSERT OR IGNORE INTO exact(key, record_id) VALUES (?,?)",
                 (key, record_id))
-            self._conn.commit()
+            self._written()
 
-    def lookup_bands(self, bands: list[str]) -> str | None:
-        """Return record id sharing any band bucket (candidate near-duplicate)."""
-        if not bands:
-            return None
+    def lookup_bands(self, bands: list[str], kind: str = "") -> list[str]:
+        """Record ids sharing any band bucket (near-duplicate candidates).
+
+        Every band is checked: one colliding-but-dissimilar record must not
+        hide a true near-duplicate that shares a later band.
+        """
+        found: dict[str, None] = {}
         with self._lock:
-            for b in bands:
+            for i, sig in enumerate(bands):
+                # (band, sig) is the primary key: an index seek, not a scan
                 row = self._conn.execute(
-                    "SELECT record_id FROM bands WHERE sig=? LIMIT 1",
-                    (b,)).fetchone()
+                    "SELECT record_id FROM bands WHERE band=? AND sig=?",
+                    (f"{kind}{i}", sig)).fetchone()
                 if row:
-                    return row[0]
-        return None
+                    found.setdefault(row[0])
+        return list(found)
 
-    def add_bands(self, bands: list[str], record_id: str) -> None:
+    def add_bands(self, bands: list[str], record_id: str,
+                  kind: str = "") -> None:
         with self._lock:
             self._conn.executemany(
                 "INSERT OR IGNORE INTO bands(band, sig, record_id) VALUES (?,?,?)",
-                [(str(i), sig, record_id) for i, sig in enumerate(bands)])
-            self._conn.commit()
+                [(f"{kind}{i}", sig, record_id) for i, sig in enumerate(bands)])
+            self._written()
 
     def set_signature(self, record_id: str, sig: list[int]) -> None:
         import struct
@@ -245,7 +271,7 @@ class DedupIndex:
             self._conn.execute(
                 "INSERT OR REPLACE INTO signatures(record_id, sig) VALUES (?,?)",
                 (record_id, blob))
-            self._conn.commit()
+            self._written()
 
     def get_signature(self, record_id: str) -> list[int] | None:
         import struct

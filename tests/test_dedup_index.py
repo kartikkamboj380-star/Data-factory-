@@ -1,0 +1,105 @@
+"""Near-duplicate index: indexed lookups, identical signatures, safe commits."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+
+from datafactory.clean.dedup import MinHasher, tokens
+from datafactory.storage import DedupIndex
+
+
+def _reference_signature(hasher: MinHasher, text: str) -> list[int]:
+    """The v0.4.0 definition: min over (a*h + b) mod 2^64 per permutation."""
+    hs = tokens(text)
+    if not hs:
+        return [0] * hasher.num_perm
+    values = [int(hashlib.md5(t.encode()).hexdigest()[:16], 16) for t in hs]
+    mask = (1 << 64) - 1
+    return [min((a * th + b) & mask for th in values)
+            for a, b in zip(hasher._a, hasher._b)]
+
+
+def test_signature_matches_reference_definition():
+    hasher = MinHasher()
+    texts = [
+        "",
+        "!!!",
+        "def add(a, b):\n    return a + b",
+        "Python lists are mutable; tuples are immutable. " * 20,
+        "  ".join(f"token{i}" for i in range(3000)),
+    ]
+    for text in texts:
+        assert hasher.signature(text) == _reference_signature(hasher, text)
+        # second call is served from the token cache
+        assert hasher.signature(text) == _reference_signature(hasher, text)
+
+
+def test_signature_is_unaffected_by_a_full_token_cache():
+    hasher = MinHasher()
+    hasher._CACHE_CAP = 3
+    text = "alpha beta gamma delta epsilon zeta eta theta"
+    assert hasher.signature(text) == _reference_signature(hasher, text)
+    assert len(hasher._cache) == 3
+
+
+def test_band_lookup_uses_the_primary_key(tmp_path):
+    index = DedupIndex(tmp_path / "d.db")
+    index.add_bands(["x"] * 16, "r1")
+    index.close()
+    con = sqlite3.connect(tmp_path / "d.db")
+    plan = con.execute(
+        "EXPLAIN QUERY PLAN SELECT record_id FROM bands "
+        "WHERE band=? AND sig=?", ("0", "x")).fetchall()
+    con.close()
+    detail = " ".join(row[-1] for row in plan)
+    assert "SEARCH" in detail and "SCAN" not in detail
+
+
+def test_dissimilar_bucket_neighbour_does_not_hide_a_duplicate(tmp_path):
+    """The first colliding record may be unrelated; later bands must count."""
+    hasher = MinHasher()
+    index = DedupIndex(tmp_path / "d.db")
+    text = " ".join(f"word{i}" for i in range(80))
+    near = text + " extra"
+    bands = hasher.bands_of(hasher.signature(text))
+
+    # an unrelated record occupies the first bucket of the incoming text
+    index.add_bands([bands[0]], "unrelated")
+    index.set_signature("unrelated", [1] * hasher.num_perm)
+    assert hasher.find_near_dup(index, text, "original") is None
+    assert hasher.find_near_dup(index, near, "copy") == "original"
+
+
+def test_record_replayed_after_a_crash_is_not_its_own_duplicate(tmp_path):
+    hasher = MinHasher()
+    index = DedupIndex(tmp_path / "d.db")
+    text = " ".join(f"word{i}" for i in range(60))
+    assert hasher.find_near_dup(index, text, "a") is None
+    assert hasher.find_near_dup(index, text, "a") is None
+    assert hasher.find_near_dup(index, text, "b") == "a"
+
+
+def test_namespaces_are_independent(tmp_path):
+    hasher = MinHasher()
+    index = DedupIndex(tmp_path / "d.db")
+    text = " ".join(f"word{i}" for i in range(60))
+    assert hasher.find_near_dup(index, text, "doc") is None
+    assert hasher.find_near_dup(index, text, "child", kind="r") is None
+    assert hasher.find_near_dup(index, text, "doc2") == "doc"
+    assert hasher.find_near_dup(index, text, "child2", kind="r") == "child"
+
+
+def test_deferred_commit_discards_uncommitted_writes(tmp_path):
+    path = tmp_path / "d.db"
+    index = DedupIndex(path, autocommit=False)
+    index.add_exact("kept", "r1")
+    assert index.seen_exact("kept") == "r1"    # visible inside the batch
+    index.commit()
+    index.add_exact("lost", "r2")
+    index.close()                              # e.g. the process died
+
+    reopened = DedupIndex(path)
+    assert reopened.seen_exact("kept") == "r1"
+    assert reopened.seen_exact("lost") is None
+    reopened.close()

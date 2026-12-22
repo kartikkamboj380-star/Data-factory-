@@ -50,8 +50,8 @@ def test_dedup_index_exact_and_near(tmp_path):
     idx.set_signature("rec1", sig)
     assert idx.get_signature("rec1") == sig
     idx.add_bands(["b1", "b2"], "rec1")
-    assert idx.lookup_bands(["b1"]) == "rec1"
-    assert idx.lookup_bands(["zz"]) is None
+    assert idx.lookup_bands(["b1"]) == ["rec1"]
+    assert idx.lookup_bands(["zz"]) == []
     counts = idx.counts()
     assert counts["exact"] == 1
     idx.close()

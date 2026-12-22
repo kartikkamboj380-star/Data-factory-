@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from array import array
 
 _WORD_RE = re.compile(r"[a-z0-9+#]+", re.I)
 
@@ -44,6 +45,8 @@ class MinHasher:
     """
 
     _MASK = (1 << 64) - 1
+    # bounds the per-token cache (~600 bytes per entry, ~30 MB when full)
+    _CACHE_CAP = 50_000
 
     def __init__(self, num_perm: int = 64, bands: int = 16):
         if num_perm % bands != 0:
@@ -58,28 +61,31 @@ class MinHasher:
         for i in range(num_perm):
             self._a.append((0x9E3779B97F4A7C15 * (i + 1)) & self._MASK)
             self._b.append((0xC2B2AE3D27D4EB4F * (i + 1)) & self._MASK)
+        self._pairs = list(zip(self._a, self._b))
+        self._cache: dict[str, array] = {}
+
+    def _token_vector(self, token: str) -> array:
+        """The token's hash under every permutation."""
+        th = int.from_bytes(hashlib.md5(token.encode()).digest()[:8], "big")
+        mask = self._MASK
+        return array("Q", [(a * th + b) & mask for a, b in self._pairs])
 
     def signature(self, text: str) -> list[int]:
         hs = tokens(text)
         if not hs:
             return [0] * self.num_perm
-        # hash each token once
-        md5 = hashlib.md5
-        token_hashes = [
-            int(md5(t.encode()).hexdigest()[:16], 16)
-            for t in hs
-        ]
-        mask = self._MASK
-        # v0.4 speed: one fused pass per permutation with zip + min over a
-        # precomputed affine map; measured ~3x faster than the per-index
-        # genexpr on the 400-doc benchmark corpus (identical output: same
-        # multipliers, same min-order semantics)
-        pairs = list(zip(self._a, self._b))
-        sig = [
-            min((a * th + b) & mask for th in token_hashes)
-            for a, b in pairs
-        ]
-        return sig
+        # Vocabulary repeats heavily across records, so each token is permuted
+        # once; the per-record minimum then runs in C (zip + min).
+        cache = self._cache
+        vectors = []
+        for t in hs:
+            vec = cache.get(t)
+            if vec is None:
+                vec = self._token_vector(t)
+                if len(cache) < self._CACHE_CAP:
+                    cache[t] = vec
+            vectors.append(vec)
+        return list(map(min, zip(*vectors)))
 
     def bands_of(self, sig: list[int]) -> list[str]:
         out = []
@@ -96,17 +102,23 @@ class MinHasher:
         return sum(1 for x, y in zip(sig_a, sig_b) if x == y) / len(sig_a)
 
     def find_near_dup(self, index, text: str, record_id: str,
-                      threshold: float = 0.85) -> str | None:
-        """Return the id of a near-duplicate already in the index, else None."""
+                      threshold: float = 0.85, kind: str = "") -> str | None:
+        """Return the id of a near-duplicate already in the index, else None.
+
+        ``kind`` selects the index namespace (see ``DedupIndex``); a record
+        that is not a duplicate is added to it.
+        """
         sig = self.signature(text)
         bands = self.bands_of(sig)
-        hit = index.lookup_bands(bands)
-        if hit and hit != record_id:
+        for hit in index.lookup_bands(bands, kind):
+            # its own entry (a record replayed after a crash) is not a dup
+            if hit == record_id:
+                continue
             stored = index.get_signature(hit)
             if stored is not None and self.similarity(sig, stored) >= threshold:
                 return hit
             # band collision without true similarity -> not a duplicate
-        index.add_bands(bands, record_id)
+        index.add_bands(bands, record_id, kind)
         index.set_signature(record_id, sig)
         return None
 
