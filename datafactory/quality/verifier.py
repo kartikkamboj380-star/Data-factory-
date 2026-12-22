@@ -231,11 +231,14 @@ class Verifier:
         )
         contradiction = bool(rec.checks.get("contradiction"))
         safety_flagged = bool(rec.checks.get("safety_flags"))
+        stale_flagged = bool(rec.checks.get("stale_python2"))
 
         if contradiction:
             reasons.append("internal_numeric_conflict")
         if safety_flagged:
             reasons.append("safety_flagged")
+        if stale_flagged:
+            reasons.append("stale_content")
         if corroborated:
             reasons.append(
                 "corroborated_by:" + ",".join(sorted(independent)[:5]))
@@ -245,6 +248,9 @@ class Verifier:
                 verdict = cap
             if safety_flagged and verdict == "VERIFIED":
                 # unsafe examples are never presented as verified-safe
+                verdict = "LIKELY"
+            if stale_flagged and verdict == "VERIFIED":
+                # stale / Python-2-only material is not current training data
                 verdict = "LIKELY"
             return self._verdict(rec, verdict, all_reasons)
 

@@ -244,6 +244,11 @@ class DedupIndex:
         return row[0] if row else None
 
     def add_exact(self, key: str, record_id: str) -> None:
+        """Buffer an exact-key mapping; call ``commit()`` to persist a batch
+        atomically (one fsync per batch instead of one per record).  Within a
+        single process the in-memory cache in CleanPipeline catches duplicates
+        immediately, so buffering is safe for crash recovery: an uncommitted
+        batch is simply reprocessed on resume."""
         with self._lock:
             self._conn.execute(
                 "INSERT OR IGNORE INTO exact(key, record_id) VALUES (?,?)",

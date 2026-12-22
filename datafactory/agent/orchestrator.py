@@ -101,11 +101,15 @@ class Orchestrator:
         self.run_id = uuid.uuid4().hex[:12]
         self.engine_version = _ENGINE_VERSION
         self.git_commit = _git_commit()
-        # unknown licenses stay out unless configured; strict always does
+        # unknown licenses stay out unless configured; strict always does.
+        # stale Python-2-only content is excluded unless legacy data is
+        # explicitly opted into (both gates run in admission_check).
         self.policy = policy_from_config(
             cfg.quality_profile,
             require_known_license=(cfg.quality_profile == "strict"
-                                   or not cfg.export.include_unknown_license))
+                                   or not cfg.export.include_unknown_license),
+            exclude_stale_content=cfg.quality.stale_content_exclude,
+            include_legacy_python2=cfg.quality.include_legacy_python2)
         cache_dir = (cfg.collect.cache_dir
                      or str(self.workdir / "cache"))
         self.cache = ContentAddressedCache(
@@ -179,6 +183,10 @@ class Orchestrator:
             "hardware", prof.effective_mode,
             cpu_cores=prof.cpu_cores, ram_mb=prof.ram_total_mb,
             gpu_available=prof.gpu.available)
+        # (Cleaning stays single-threaded per batch: it is CPU-bound Python
+        # work, so under the GIL a thread pool adds no throughput.  The
+        # dedup index still benefits from batched commits -- one fsync per
+        # batch instead of one per record -- in CleanPipeline.process.)
 
     def _check_disk_headroom(self) -> None:
         """Reserve disk space before starting; stop safely before exhaustion."""
@@ -637,8 +645,22 @@ class Orchestrator:
 
     async def _clean_and_store(self, batch: list[Record]) -> None:
         result = await asyncio.to_thread(self._pipeline.process, batch)
-        self.metrics.stage_in("clean", records=len(batch))
-        for rec in result.kept:
+        # CleanPipeline.process committed the buffered dedup writes; a second
+        # commit here is a cheap no-op that guards batches flushed by any
+        # other caller.
+        self._pipeline.index.commit()
+        self._write_clean_result(result, n_in=len(batch))
+
+    def _write_clean_result(self, result: CleanResult, n_in: int) -> None:
+        """Stage-writer + metrics side of a finished cleaning batch.
+
+        ``n_in`` is the number of parent records consumed for this batch
+        (1 parent -> N typed children is a documented transformation, so the
+        ledger counts accepted parents, not emitted children).
+        """
+        batch = result.kept  # kept children of this batch
+        self.metrics.stage_in("clean", records=n_in)
+        for rec in batch:
             text_bytes = len(rec.text.encode("utf-8"))
             written = self._cleaned_writer.write_record(rec)
             if rec.license or not self.policy.require_known_license:
@@ -649,9 +671,10 @@ class Orchestrator:
         # accepted counts *consumed parent records* (the documented
         # transformation: 1 parent -> N typed children) so the ledger
         # invariant in == accepted + rejected + quarantined holds exactly
+        kept = result.stats.get("kept", len(batch))
         self.metrics.stage_accept(
-            "clean", records=result.stats.get("kept", len(result.kept)),
-            bytes_=sum(len(r.text.encode("utf-8")) for r in result.kept))
+            "clean", records=kept,
+            bytes_=sum(len(r.text.encode("utf-8")) for r in batch))
         if any(k.startswith("typed:") for k in result.stats):
             n_children = sum(v for k, v in result.stats.items()
                              if k.startswith("typed:"))
@@ -660,6 +683,7 @@ class Orchestrator:
                 "clean", "children_expansion: 1 parent -> N typed children")
         self._verifier.index_facts(result.kept)
         for rec in [r for r, _reasons in result.rejected] + result.dropped:
+
             rec.text = rec.text[:2000]   # bounded reject log (disk safety)
             self._rejected_writer.write_record(rec)
         self.metrics.stage_reject("clean", records=len(result.rejected))

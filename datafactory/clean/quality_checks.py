@@ -14,11 +14,16 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..quality.language import LANGUAGE_SCRIPT, dominant_script
+from ..quality.language import (LANGUAGE_SCRIPT, _SCRIPTS, detect_language
+                                as _profile_detect_language, dominant_script,
+                                strip_non_prose as _strip_non_prose)
 from ..util import GENERIC_TOPIC_WORDS, keyword_pattern
 
 
-REPLACEMENT_CHAR = "�"
+REPLACEMENT_CHAR = "\ufffd"
+
+# writing-system names accepted in language gates (quality.language._SCRIPTS)
+_KNOWN_SCRIPTS = frozenset(name for name, _ in _SCRIPTS)
 
 # ------------------------------------------------------------ text patterns
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -34,6 +39,106 @@ SPAM_RE = re.compile(
     r"crypto (pump|giveaway)|lottery|jackpot|viagra|casino)", re.I)
 URL_RE = re.compile(r"https?://\S+")
 SENTENCE_RE = re.compile(r"[^.!?]+[.!?]+")
+
+# Script-range detectors for the language gate: compiled once and scanned
+# with regex findall -- far faster than per-character ``unicodedata.name``
+# lookups on the hot cleaning path, used as a fast fallback when the
+# optional langdetect library is unavailable or the text is too short.
+_SCRIPT_RE = {
+    "latin": re.compile(r"[A-Za-z\u00C0-\u024F]"),
+    "cyrillic": re.compile(r"[\u0400-\u04FF]"),
+    "cjk": re.compile(r"[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]"),
+    "arabic": re.compile(r"[\u0600-\u06FF]"),
+    "devanagari": re.compile(r"[\u0900-\u097F]"),
+    "bengali": re.compile(r"[\u0980-\u09FF]"),
+}
+
+# ------------------------------------------------------------ language detection
+# Optional: langdetect (pure Python port of Google's compact language
+# detector) distinguishes languages that share a script (en vs es, ja vs ko,
+# hi vs bn).  Imported lazily so the package works without it; script-based
+# gating remains the fallback.
+try:
+    from langdetect import detect as _ld_detect
+    from langdetect import detect_langs as _ld_detect_langs
+    from langdetect.lang_detect_exception import LangDetectException
+    # Fixed seed for DETERMINISM: langdetect uses a PRNG internally; without
+    # a fixed seed the same text can get different labels across runs.
+    # Seed 42 matches the repo's global seed so results are reproducible.
+    try:
+        from langdetect import DetectorFactory
+        DetectorFactory.seed = 42
+    except Exception:  # pragma: no cover
+        pass
+    _LANGDETECT_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency
+    _LANGDETECT_AVAILABLE = False
+    _ld_detect = _ld_detect_langs = LangDetectException = None  # type: ignore
+
+
+def detect_language(text: str) -> str | None:
+    """Detect the natural language of ``text`` using langdetect (seeded).
+
+    Returns an ISO 639-1 code (e.g. ``"en"``, ``"es"``, ``"ja"``, ``"ko"``,
+    ``"bn"``) or ``None`` when detection is unavailable or unreliable.
+    Falls back to script-based classification when langdetect is not
+    installed or cannot determine a language.
+
+    Determinism: ``DetectorFactory.seed = 42`` is set at import so repeated
+    calls on the same text return the same code — required for reproducible
+    pipeline runs.  Without the seed, langdetect's internal PRNG can flip
+    borderline cases between runs.
+    """
+    if not text or not text.strip():
+        return None
+    if _LANGDETECT_AVAILABLE:
+        try:
+            return _ld_detect(text)
+        except LangDetectException:  # noqa: BLE001 - langdetect-specific failure, ignore
+            pass
+    # Fallback: dominant script -> language code (best effort, cannot
+    # separate languages sharing a script)
+    sample = text[:4000]
+    scripts = Counter()
+    for name, rx in _SCRIPT_RE.items():
+        n = len(rx.findall(sample))
+        if n:
+            scripts[name] = n
+    if not scripts:
+        return None
+    dominant = scripts.most_common(1)[0][0]
+    _SCRIPT_TO_LANG = {
+        "latin": "en", "cyrillic": "ru", "arabic": "ar",
+        "devanagari": "hi", "bengali": "bn",
+    }
+    return _SCRIPT_TO_LANG.get(dominant, "cjk")
+
+
+# langdetect guesses below this probability are not evidence: short or
+# keyword-only text gets arbitrary labels that would falsely reject
+_MIN_LANGDETECT_PROB = 0.85
+
+
+def _langdetect_top(text: str) -> tuple[str, float] | None:
+    """``(code, probability)`` from the optional langdetect library, only
+    when it is confident enough to count as evidence; ``None`` otherwise.
+
+    Code and URLs are stripped first (same prose rule as the profile
+    detector) so programming keywords cannot skew the guess."""
+    if not _LANGDETECT_AVAILABLE or not text or not text.strip():
+        return None
+    text = _strip_non_prose(text)
+    if not text.strip():
+        return None
+    try:
+        probs = _ld_detect_langs(text)
+    except LangDetectException:  # noqa: BLE001 - langdetect-specific failure
+        return None
+    if probs:
+        best = probs[0]
+        if best.prob >= _MIN_LANGDETECT_PROB:
+            return best.lang, round(best.prob, 2)
+    return None
 
 MIN_ALPHA_RATIO = 0.55          # for latin-script text
 MAX_REPEATED_LINE_RATIO = 0.30
@@ -179,22 +284,77 @@ def check_relevance(text: str, keywords: list[str],
     return res
 
 
-def check_language(text: str, allowed: list[str], res: CheckResult) -> CheckResult:
-    """Script-based language gate (config-driven; empty = allow all).
+# Natural-language codes -> script buckets detected by the gate above.
+# NOTE: ``bn`` maps to ``bengali`` (script \u0980-\u09FF), NOT devanagari
+# (\u0900-\u097F).  The old ``bn -> devanagari`` mapping misrouted Bengali
+# script text into the wrong script bucket.
+_LANG_TO_SCRIPT = {"ko": "cjk", "ja": "cjk", "zh": "cjk",
+                   "hi": "devanagari", "bn": "bengali",
+                   "ar": "arabic", "ru": "cyrillic", "uk": "cyrillic",
+                   "en": "latin", "es": "latin", "fr": "latin",
+                   "de": "latin", "pt": "latin", "it": "latin"}
 
-    ``allowed`` holds script names ("latin", "devanagari", ...) or language
-    codes; code and URLs are ignored when finding the text's script.
+
+def check_language(text: str, allowed: list[str], res: CheckResult) -> CheckResult:
+    """Layered language gate (config-driven; empty = allow all).
+
+    Detection layers, most trusted first:
+    1. the dependency-free word-profile + script detector in
+       ``quality.language`` (prose-aware, confidence-scored);
+    2. the optional ``langdetect`` library when the profile layer is
+       inconclusive — it separates languages sharing a script (en vs es,
+       ja vs ko, hi vs bn) and is deterministically seeded;
+    3. the dominant-script gate (compiled script-range regexes) when no
+       language code has enough evidence — script mismatches are still
+       rejected, same-script ambiguities are honestly allowed (other
+       checks catch gibberish).
     """
     if not allowed:
         return res
+    # script names ("latin", "devanagari", ...) request a writing system:
+    # any language in it passes, whatever langdetect thinks.  Language codes
+    # ("en", "hi", ...) request languages; with langdetect available they
+    # separate same-script languages (en vs es, ja vs ko), so the script
+    # rescue below only applies when langdetect is unavailable/inconclusive.
+    requested_scripts = {a.lower() for a in allowed
+                         if a.lower() in _KNOWN_SCRIPTS}
+    requested_codes = {a.lower() for a in allowed} - requested_scripts
+    allowed_scripts = {LANGUAGE_SCRIPT.get(c, c) for c in requested_codes}
+    allowed_scripts |= requested_scripts
+    code, conf = _profile_detect_language(text)
+    ld = _langdetect_top(text[:4000])
+    if ld and (not code or code == "unknown" or conf < 0.5):
+        # profile inconclusive: a confident langdetect guess fills the gap
+        code, conf = ld
+        ld = None
+    res.meta["detected_language"] = code or None
+    res.meta["language_confidence"] = conf
+    if ld:
+        res.meta["langdetect_language"] = ld[0]
+    if code and code != "unknown":
+        if code in requested_codes:
+            return res
+        script = LANGUAGE_SCRIPT.get(code, "")
+        if script and script in requested_scripts:
+            return res
+        if script and script in allowed_scripts and ld is None:
+            # script-level rescue only: without an independent confident
+            # code detection, same-script languages cannot be separated
+            return res
+        if script:
+            res.meta["dominant_script"] = script
+        res.fail("language_not_allowed")
+        return res
+    # no language code with sufficient evidence: script gate only
     script = dominant_script(text)
     if not script:
+        # No detectable language at all: allow -- other checks catch
+        # empty / gibberish text.
         return res
     res.meta["dominant_script"] = script
-    allowed_scripts = {LANGUAGE_SCRIPT.get(a.lower(), a.lower())
-                       for a in allowed}
     if script not in allowed_scripts:
         res.fail("language_not_allowed")
+        return res
     return res
 
 
@@ -296,6 +456,40 @@ _BOILERPLATE_SENTENCE_RE = re.compile(
 
 # same matches as r"[a-z]+ (is|are|was|can)" without the backtracking
 _FACT_SHAPE_RE = re.compile(r"\d|[a-z] (?:is|are|was|can)", re.I)
+# ------------------------------------------------------------ stale content
+# Python 2-only / stale-version signals.  These are *flags*, not rejections:
+# the verifier caps flagged records at LIKELY and strict exports quarantine
+# them, so legacy material is never silently presented as current Python 3
+# training data.  A lone prose mention of "print" does not match -- the
+# statement form must begin a line, and weak builtin hints require the call
+# form -- so educational discussions of Python 2 are not falsely flagged.
+_PY2_PRINT_RE = re.compile(r"^\s*print\s+[^(\n]", re.M)
+_PY2_BUILTIN_RE = re.compile(
+    r"\b(xrange|raw_input|basestring|unicode|has_key|long|file)\s*\(")
+_PY2_MODULE_RE = re.compile(r"\burllib2\b|\burlparse\b|\bhttplib\b|"
+                            r"\bStringIO\b")
+_PY2_EXCEPT_RE = re.compile(r"\bexcept\s+\w+\s*,\s*\w+\b")
+
+
+def stale_python2_scan(text: str) -> list[str]:
+    """Return names of Python-2-only/stale constructs detected in ``text``.
+
+    Conservative by design: weak prose mentions never flag; only the
+    statement form of ``print`` (line start), py2-only builtin/module calls
+    and the ``except E, v`` syntax are detected.
+    """
+    if not text:
+        return []
+    hits: list[str] = []
+    if _PY2_PRINT_RE.search(text):
+        hits.append("print_statement")
+    if _PY2_BUILTIN_RE.search(text):
+        hits.append("py2_builtin_call")
+    if _PY2_MODULE_RE.search(text):
+        hits.append("py2_module")
+    if _PY2_EXCEPT_RE.search(text):
+        hits.append("except_comma_syntax")
+    return hits
 
 
 def sentence_facts(text: str) -> list[str]:
@@ -507,4 +701,74 @@ def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
     if score >= INJECTION_THRESHOLD:
         res.meta["injection_hits"] = hits[:5]
         res.fail("prompt_injection")
+    return res
+
+
+# ------------------------------------------------- context-free content
+# Content that conveys no specific information: high ratio of function words
+# (pronouns, prepositions, articles, auxiliaries) to content words, or no
+# domain-specific terms at all.  These are context-free fragments — UI
+# chrome, link lists, "click here" filler — that add no training value.
+_FUNCTION_WORDS = frozenset(
+    """the be to of and a in that have i it for not on with he as you do at
+    this but his by from they we say her she or an will my one all would
+    there their what so up out if about who get which go me when make can
+    like time no just him know take people into year your good some could
+    them see other than then now look only come its over think also back
+    after use two how our work first well way even new want because any
+    these give day most us is are was were been has had it its he she they
+    we you i not no can could may might must will would shall should which
+    who whom whose what when where why how all any some each other such
+    only also there here via per vs etc a an the am do does did having
+    being been had has have is are was were will would could should may
+    might must can shall shall can't won't don't isn't aren't wasn't
+    weren't hasn't haven't hadn't doesn't didn't won't wouldn't couldn't
+    shouldn't mightn't mustn't i'm you're he's she's it's we're they're
+    i've you've we've they've i'd you'd he'd she'd we'd they'd let's
+    here there where when why how what which who whom whose this that
+    these those am is are was were be been being have has had having do
+    does did doing will would could should may might must can shall ought
+    need dare used going want like love hate know think believe feel seem
+    appear become remain stay keep hold make let get give take put set
+    come go see look find tell ask ask answer say say speak talk tell
+    say call call try try use work live leave let put set get give
+    take make do go come see know think want give take come go see
+    know think want say tell ask call work live leave try use""".split())
+
+_CONTENT_HINT_RE = re.compile(
+    r"\b(def |class |import |from |function |const |let |var |SELECT |"
+    r"INSERT |UPDATE |DELETE |for |while |if |else |return |print\(|"
+    r"https?://|[0-9]{4}|[0-9]+\.[0-9]+|API|SDK|JSON|HTTP|SQL|"
+    r"variable|parameter|argument|function|class|method|object|"
+    r"array|string|integer|boolean|dictionary|list|tuple|set|"
+    r"module|package|library|framework|algorithm|data structure|"
+    r"algorithm|iteration|recursion|exception|debug|test|deploy\b)", re.I)
+
+_MAX_FUNCTION_RATIO = 0.85     # above this, text is mostly function words
+_MIN_CONTENT_WORDS = 3          # fewer than 3 content hints = context-free
+
+
+def check_context_free(text: str, res: CheckResult) -> CheckResult:
+    """Flag context-free content that conveys no specific information.
+
+    Heuristic (conservative: only fires when BOTH conditions hold):
+      * function-word ratio exceeds _MAX_FUNCTION_RATIO, AND
+      * fewer than _MIN_CONTENT_WORDS domain/content hints found
+
+    Genuine technical prose almost always has specific terms (API, function,
+    variable, URL, version numbers, etc.), so false positives are rare.
+    Short records are exempt — other checks handle them (too_short etc.).
+    """
+    if not text:
+        return res
+    words = re.findall(r"[a-zA-Z][a-zA-Z0-9_]*", text.lower())
+    if len(words) < 20:
+        return res  # too short: other checks handle it
+    func = sum(1 for w in words if w in _FUNCTION_WORDS)
+    func_ratio = func / len(words)
+    res.scores["function_word_ratio"] = round(func_ratio, 3)
+    content_hits = len(_CONTENT_HINT_RE.findall(text))
+    res.scores["content_hint_hits"] = float(content_hits)
+    if func_ratio > _MAX_FUNCTION_RATIO and content_hits < _MIN_CONTENT_WORDS:
+        res.fail("context_free_content")
     return res
