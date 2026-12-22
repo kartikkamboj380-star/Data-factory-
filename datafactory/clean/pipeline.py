@@ -245,10 +245,12 @@ class CleanPipeline:
             out.add_stat("reject:duplicate_task_content")
             out.add_stat("rejected")
             return True
+        # typed records live in their own namespace: compared with other
+        # records, never with the parent document they were cut from
         dup_id = self.hasher.find_near_dup(
             self.index, child.text, child.id,
-            threshold=self.cfg.near_dup_threshold)
-        if dup_id and dup_id != child.id:
+            threshold=self.cfg.near_dup_threshold, kind="r")
+        if dup_id:
             child.duplicate_of = dup_id
             out.add_stat("reject:duplicate_near_task")
             out.add_stat("rejected")
@@ -261,8 +263,7 @@ class CleanPipeline:
     def _reject(rec: Record, out: CleanResult, reasons: list[str],
                 res: qc.CheckResult) -> None:
         rec.verdict = "INVALID"
-        rec.verdict_reasons.extend(dict.fromkeys(
-            list(rec.verdict_reasons) + reasons))
+        rec.verdict_reasons = list(dict.fromkeys(rec.verdict_reasons + reasons))
         rec.quality_scores.update(res.scores)
         rec.checks["reject_reasons"] = reasons
         out.rejected.append((rec, reasons))

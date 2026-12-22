@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 
+from datafactory.clean import CleanPipeline
 from datafactory.clean.dedup import MinHasher, tokens
+from datafactory.config import QualityConfig
+from datafactory.records import Record
 from datafactory.storage import DedupIndex
 
 
@@ -103,3 +106,37 @@ def test_deferred_commit_discards_uncommitted_writes(tmp_path):
     assert reopened.seen_exact("kept") == "r1"
     assert reopened.seen_exact("lost") is None
     reopened.close()
+
+
+# ------------------------------------- a document vs. the records cut from it
+QA_PAGE = """How do I reverse a list in Python without modifying the original?
+
+You can use slicing with a negative step. The expression items[::-1] returns a new
+list containing the elements in reverse order while leaving the original untouched.
+
+```python
+items = [1, 2, 3, 4]
+reversed_items = items[::-1]
+print(reversed_items)
+print(items)
+```
+"""
+
+
+def test_page_that_is_one_example_keeps_its_record(tmp_path):
+    """v0.4.0 rejected the child as a near copy of its own parent page, then
+    rejected the parent because every child was a duplicate: 0 records."""
+    index = DedupIndex(tmp_path / "d.db")
+    pipeline = CleanPipeline(QualityConfig(), index)
+    out = pipeline.process([Record(source_url="https://example.org/a",
+                                   title="t", text=QA_PAGE).finalize()])
+    assert [c.record_type for c in out.kept] == ["coding_qa"]
+    assert not out.rejected
+
+    # the same page from another URL is still caught
+    again = pipeline.process([Record(source_url="https://mirror.example/a",
+                                     title="t",
+                                     text=QA_PAGE + "\nThanks!").finalize()])
+    assert not again.kept
+    reasons = [r for _, rs in again.rejected for r in rs]
+    assert reasons and reasons[0].startswith("duplicate")
