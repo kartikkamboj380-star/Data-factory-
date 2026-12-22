@@ -133,8 +133,12 @@ class Record:
         return d
 
     def to_json(self, include_text: bool = True) -> str:
-        return json.dumps(self.to_dict(include_text=include_text),
-                          ensure_ascii=False, separators=(",", ":"))
+        # json.dumps only reads the containers, so a shallow view suffices
+        # (asdict's deep copy was one of the hottest paths of a run)
+        d = {name: getattr(self, name) for name in _FIELD_NAMES}
+        if not include_text:
+            del d["text"]
+        return json.dumps(d, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Record":
@@ -151,6 +155,9 @@ class Record:
             "status": status,
             "details": details[:500],
         })
+
+
+_FIELD_NAMES = tuple(f.name for f in dataclasses.fields(Record))
 
 
 def record_from_json(line: str) -> Record:

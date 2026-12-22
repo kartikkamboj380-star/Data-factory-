@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 
 _SAMPLE_CHARS = 6000
 
@@ -160,7 +161,11 @@ def dominant_script(text: str) -> str:
     A non-Latin script wins from 30% of the letters: technical prose in other
     scripts is full of Latin product names and keywords.
     """
-    counts = script_counts(strip_non_prose(text[:_SAMPLE_CHARS]))
+    return _script_of(strip_non_prose(text[:_SAMPLE_CHARS]))
+
+
+def _script_of(prose: str) -> str:
+    counts = script_counts(prose)
     if not counts:
         return ""
     if "kana" in counts:                      # Japanese mixes kana and kanji
@@ -174,19 +179,19 @@ def dominant_script(text: str) -> str:
 
 
 def _latin_language(prose: str) -> tuple[str, float]:
-    words = [w.lower() for w in
-             _WORD_RE.findall(unicodedata.normalize("NFC", prose))]
+    words = _WORD_RE.findall(unicodedata.normalize("NFC", prose))
     if len(words) < 4:
         return "unknown", 0.0
     hits = dict.fromkeys(_PROFILES, 0)
-    for word in words:
+    # words repeat a lot: look each distinct one up once
+    for word, n in Counter(map(str.lower, words)).items():
         langs = _WORD_LANGUAGES.get(word, ())
         for lang in langs:
-            hits[lang] += 1
+            hits[lang] += n
         if not word.isascii() and _ANY_LETTER_RE.search(word):
             for lang, rx in _LETTERS.items():
                 if lang not in langs and rx.search(word):
-                    hits[lang] += 1
+                    hits[lang] += n
     (best, n), (_, runner_up) = sorted(hits.items(), key=lambda kv: -kv[1])[:2]
     coverage = n / len(words)
     # a few function words, clearly more of them than of any other language
@@ -203,9 +208,8 @@ def detect_language(text: str) -> tuple[str, float]:
     Returns ``("", 0.0)`` when there is no prose and ``("unknown", c)`` when
     the evidence does not identify one language.
     """
-    sample = (text or "")[:_SAMPLE_CHARS]
-    prose = strip_non_prose(sample)
-    script = dominant_script(sample)
+    prose = strip_non_prose((text or "")[:_SAMPLE_CHARS])
+    script = _script_of(prose)
     if not script:
         return "", 0.0
     if script == "latin":

@@ -96,9 +96,16 @@ def check_structure(text: str, min_chars: int, min_words: int,
         if rep > MAX_REPEATED_LINE_RATIO and len(lines) > 5:
             res.fail("repeated_lines")
     # alpha ratio (gibberish detector) — only meaningful for latin text
-    letters = sum(ch.isalpha() for ch in stripped)
-    spaces = sum(ch.isspace() for ch in stripped)
-    printable = sum(ch.isprintable() for ch in stripped)
+    # classify each distinct character once (much faster than per character)
+    chars = Counter(stripped)
+    letters = spaces = printable = 0
+    for ch, n in chars.items():
+        if ch.isalpha():
+            letters += n
+        if ch.isspace():
+            spaces += n
+        if ch.isprintable():
+            printable += n
     res.scores["alpha_ratio"] = round(_ratio(letters, len(stripped)), 3)
     res.scores["printable_ratio"] = round(_ratio(printable, len(stripped)), 3)
     if len(stripped) > 100 and _ratio(letters + spaces, len(stripped)) < 0.5:
@@ -106,17 +113,17 @@ def check_structure(text: str, min_chars: int, min_words: int,
     # diversity heuristics:
     #  * char diversity is a score only (repetitive-but-legit text exists)
     #  * word diversity catches token-salad gibberish ("xq7#zz!! xq7#zz!! ...")
-    uniq = len(set(stripped)) / max(1, min(len(stripped), 500))
+    uniq = len(chars) / max(1, min(len(stripped), 500))
     res.scores["char_diversity"] = round(uniq, 3)
     if len(words) >= 50:
-        word_div = len(set(w.lower() for w in words)) / len(words)
+        word_div = len(set(map(str.lower, words))) / len(words)
         res.scores["word_diversity"] = round(word_div, 3)
         if word_div < 0.05:
             res.fail("low_diversity_gibberish")
     # fraction of tokens that look like real words (letters/numbers based)
     if len(words) >= 30:
-        real = sum(1 for w in words if sum(c.isalnum() for c in w)
-                   >= max(1, len(w) // 2))
+        real = sum(1 for w in words if w.isalnum()
+                   or sum(map(str.isalnum, w)) >= max(1, len(w) // 2))
         real_ratio = real / len(words)
         res.scores["real_word_ratio"] = round(real_ratio, 3)
         if real_ratio < 0.5:
@@ -220,20 +227,21 @@ def check_contradiction(text: str, res: CheckResult) -> CheckResult:
     Never drops a record by itself: sets scores['contradiction']=1.0 so the
     verifier can mark it UNCERTAIN instead of silently deciding the truth.
     """
-    sentences = SENTENCE_RE.findall(text)
+    # a claim needs a number: skip the sentence split for digit-free text
+    sentences = SENTENCE_RE.findall(text) if _NUM_RE.search(text) else []
     claims: dict[str, list[tuple[set[str], set[str]]]] = {}
     for sent in sentences:
         if not (40 <= len(sent) <= 300):
             continue
-        m = _CTX_RE.search(sent)
+        nums = set(_NUM_RE.findall(sent))
+        if not nums:
+            continue
+        m = _CTX_RE.search(sent)    # backtracks: only for numeric sentences
         if not m:
             continue
         key_words = [w for w in m.group(1).lower().split()
                      if w not in _CLAIM_STOPWORDS and len(w) > 1]
         if not key_words or len(key_words) > 8:
-            continue
-        nums = set(_NUM_RE.findall(sent))
-        if not nums:
             continue
         if set(key_words) & _VERSION_KEYS:
             continue  # changelog/version history is not a contradiction
@@ -273,16 +281,20 @@ _BOILERPLATE_SENTENCE_RE = re.compile(
     r"feel free|please |issue tracker|changelog|code of conduct", re.I)
 
 
+# same matches as r"[a-z]+ (is|are|was|can)" without the backtracking
+_FACT_SHAPE_RE = re.compile(r"\d|[a-z] (?:is|are|was|can)", re.I)
+
+
 def sentence_facts(text: str) -> list[str]:
     """Corroboration-worthy sentences: long enough, fact-shaped, specific."""
     out = []
     for sent in SENTENCE_RE.findall(text):
-        s = re.sub(r"\s+", " ", sent).strip()
+        s = " ".join(sent.split())
         if (60 <= len(s) <= 400
-                and re.search(r"\d|[a-z]+ (is|are|was|can)", s, re.I)
-                and not _BOILERPLATE_SENTENCE_RE.search(s)):
-            if sum(ch.isalpha() for ch in s) / max(1, len(s)) > 0.6:
-                out.append(s.lower())
+                and _FACT_SHAPE_RE.search(s)
+                and not _BOILERPLATE_SENTENCE_RE.search(s)
+                and sum(map(str.isalpha, s)) / len(s) > 0.6):
+            out.append(s.lower())
     return out
 
 
@@ -291,47 +303,82 @@ def sentence_facts(text: str) -> list[str]:
 # other non-training boilerplate that polluted earlier exports.  Detection is
 # keyword-evidence based: multiple independent signals must hit, so a genuine
 # tutorial that merely *mentions* Hugging Face is not rejected.
+#
+# Each pattern lists lowercase literals: it cannot match unless one of them
+# occurs, so most regex scans are skipped with a cheap substring test
+# (tests/test_quality_gates.py checks that this never changes a result).
 
 DATASET_CARD_PATTERNS = [
-    (r"\b(this (dataset|model) card)\b", 2.0),
-    (r"\b(dataset (card|summary|description) (for|of)\b)", 2.0),
-    (r"\b(dataset (created|curated|prepared|maintained) by)\b", 1.5),
-    (r"\b(yaml|license|task_categories?|language_creators?)\s*:\s*\S", 1.0),
+    (r"\b(this (dataset|model) card)\b", 2.0, ("card",)),
+    (r"\b(dataset (card|summary|description) (for|of)\b)", 2.0, ("dataset ",)),
+    (r"\b(dataset (created|curated|prepared|maintained) by)\b", 1.5,
+     ("dataset ",)),
+    (r"\b(yaml|license|task_categories?|language_creators?)\s*:\s*\S", 1.0,
+     ("yaml", "license", "task_categor", "language_creator")),
     (r"^\s*(language|license|task_categories|size_categories|multilinguality)\s*:",  # noqa: E501
-     1.5),
-    (r"\b(num (examples|rows)|splits|train split|validation split|test split)\b", 0.5),
-    (r"\b(how to (use|load) (this|the) dataset)\b", 1.5),
-    (r"\b(use (the )?datasets? (library|pip install datasets))\b", 1.5),
-    (r"\b(load_dataset\s*\()", 1.5),
-    (r"\b(metrics?\s*:|\b(BLEU|ROUGE|F1 score)\b.{0,40}\beval)", 0.5),
-    (r"\b(citation(s)? needed|@inproceedings|@article|bibtex)\b", 0.5),
-    (r"\b(model card|training (data|details)|limitations and (biases|risks))\b", 1.0),
-    (r"\b(fin[- ]?tun(ed|ing) (on|from|with))\b.{0,80}\b(dataset|corpus)", 0.5),
-    (r"\b(benchmark (results|performance)|leaderboard)\b", 0.5),
+     1.5, ("language", "license", "task_categories", "size_categories",
+           "multilinguality")),
+    (r"\b(num (examples|rows)|splits|train split|validation split|test split)\b",
+     0.5, ("num ", "split")),
+    (r"\b(how to (use|load) (this|the) dataset)\b", 1.5, ("dataset",)),
+    (r"\b(use (the )?datasets? (library|pip install datasets))\b", 1.5,
+     ("dataset",)),
+    (r"\b(load_dataset\s*\()", 1.5, ("load_dataset",)),
+    (r"\b(metrics?\s*:|\b(BLEU|ROUGE|F1 score)\b.{0,40}\beval)", 0.5,
+     ("metric", "eval")),
+    (r"\b(citation(s)? needed|@inproceedings|@article|bibtex)\b", 0.5,
+     ("citation", "@inproceedings", "@article", "bibtex")),
+    (r"\b(model card|training (data|details)|limitations and (biases|risks))\b",
+     1.0, ("model card", "training ", "limitations and ")),
+    (r"\b(fin[- ]?tun(ed|ing) (on|from|with))\b.{0,80}\b(dataset|corpus)", 0.5,
+     ("tuned", "tuning")),
+    (r"\b(benchmark (results|performance)|leaderboard)\b", 0.5,
+     ("benchmark ", "leaderboard")),
 ]
 DATASET_CARD_THRESHOLD = 3.0
-# v0.4 speed: compile weighted pattern lists once (scanned per record)
-DATASET_CARD_COMPILED = [
-    (re.compile(pattern, re.I | re.M), weight)
-    for pattern, weight in DATASET_CARD_PATTERNS]
 
 PROMO_PATTERNS = [
     (r"\b(buy (now|our)|sign up (now|today|free)|free trial|"
-     r"money[- ]back guarantee)\b", 2.0),
-    (r"\b(20|30|40|50)% (off|discount)\b", 2.0),
-    (r"\b(add to (cart|wishlist)|checkout now|shop (now|today))\b", 2.0),
-    (r"\b(powered by|sponsored (by|content)|ADVERTISEMENT)\b", 1.0),
-    (r"\b(subscribe (to|for|now)|newsletter signup?)\b", 1.0),
-    (r"\b(download (our|the) (app|ebook|whitepaper|cheat ?sheet))\b", 1.5),
-    (r"\b(visit (our|the) (website|store|shop) (to|for))\b", 1.5),
-    (r"\b(limited (time|stock) offer|best (deal|price) (on|for))\b", 2.0),
+     r"money[- ]back guarantee)\b", 2.0,
+     ("buy ", "sign up ", "free trial", "back guarantee")),
+    (r"\b(20|30|40|50)% (off|discount)\b", 2.0, ("% off", "% discount")),
+    (r"\b(add to (cart|wishlist)|checkout now|shop (now|today))\b", 2.0,
+     ("add to ", "checkout now", "shop ")),
+    (r"\b(powered by|sponsored (by|content)|ADVERTISEMENT)\b", 1.0,
+     ("powered by", "sponsored ", "advertisement")),
+    (r"\b(subscribe (to|for|now)|newsletter signup?)\b", 1.0,
+     ("subscribe ", "newsletter signu")),
+    (r"\b(download (our|the) (app|ebook|whitepaper|cheat ?sheet))\b", 1.5,
+     ("download ",)),
+    (r"\b(visit (our|the) (website|store|shop) (to|for))\b", 1.5, ("visit ",)),
+    (r"\b(limited (time|stock) offer|best (deal|price) (on|for))\b", 2.0,
+     ("limited ", "best ")),
 ]
 PROMO_THRESHOLD = 3.0
-PROMO_COMPILED = [(re.compile(pattern, re.I), weight)
-                  for pattern, weight in PROMO_PATTERNS]
 
-# SEO keyword-stuffing: a keyword repeated far too densely near the top.
-SEO_DENSITY_WINDOW = 400
+# the only non-ASCII letters that (?i) matches against ASCII ones
+_FOLDS_TO_ASCII_RE = re.compile("[\u0130\u0131\u017f\u212a]")
+
+
+def _compile_gated(patterns, flags: int):
+    return [(re.compile(pattern, flags), weight, literals)
+            for pattern, weight, literals in patterns]
+
+
+def _candidates(table, low: str):
+    """(regex, weight) pairs that can match the text whose lowercase is
+    ``low``."""
+    if not low.isascii() and _FOLDS_TO_ASCII_RE.search(low):
+        return [(rx, weight) for rx, weight, _ in table]
+    return [(rx, weight) for rx, weight, literals in table
+            if any(lit in low for lit in literals)]
+
+
+DATASET_CARD_COMPILED = _compile_gated(DATASET_CARD_PATTERNS, re.I | re.M)
+PROMO_COMPILED = _compile_gated(PROMO_PATTERNS, re.I)
+
+# SEO keyword-stuffing: one word far too frequent in a long document.
+SEO_MIN_WORDS = 60
 SEO_MAX_KEYWORD_RATIO = 0.10
 
 
@@ -350,7 +397,7 @@ def check_contamination(text: str, res: "CheckResult",
 
     # ---- dataset/model card evidence (weighted)
     score = 0.0
-    for rx, weight in DATASET_CARD_COMPILED:
+    for rx, weight in _candidates(DATASET_CARD_COMPILED, low):
         if rx.search(low):
             score += weight
     # a card *title* is very strong evidence
@@ -363,7 +410,7 @@ def check_contamination(text: str, res: "CheckResult",
 
     # ---- marketing / advertisement evidence
     pscore = 0.0
-    for rx, weight in PROMO_COMPILED:
+    for rx, weight in _candidates(PROMO_COMPILED, low):
         if rx.search(low):
             pscore += weight
     if pscore >= PROMO_THRESHOLD:
@@ -371,18 +418,18 @@ def check_contamination(text: str, res: "CheckResult",
         res.scores["contamination_promo_score"] = round(pscore, 2)
         return res
 
-    # ---- SEO keyword stuffing: one keyword dominating a text window
+    # ---- SEO keyword stuffing: one word dominating the document
     words = low.split()
-    if len(words) >= 60:
-        window = words[:max(SEO_DENSITY_WINDOW, len(words))]
-        counts = Counter(w.strip(".,:;!?()[]\"'") for w in window)
-        if counts:
-            top_word, top_n = counts.most_common(1)[0]
-            if top_word and len(top_word) > 3:
-                ratio = top_n / max(1, len(window))
-                res.scores["top_word_ratio"] = round(ratio, 4)
-                if ratio > SEO_MAX_KEYWORD_RATIO and top_n >= 20:
-                    res.fail("keyword_stuffing")
+    if len(words) >= SEO_MIN_WORDS:
+        counts: Counter[str] = Counter()
+        for word, n in Counter(words).items():
+            counts[word.strip(".,:;!?()[]\"'")] += n
+        top_word, top_n = counts.most_common(1)[0]
+        if top_word and len(top_word) > 3:
+            ratio = top_n / len(words)
+            res.scores["top_word_ratio"] = round(ratio, 4)
+            if ratio > SEO_MAX_KEYWORD_RATIO and top_n >= 20:
+                res.fail("keyword_stuffing")
     return res
 
 
@@ -393,24 +440,29 @@ def check_contamination(text: str, res: "CheckResult",
 # the flag never silently rewrites or drops content on its own.
 INJECTION_PATTERNS = [
     (r"\bignore (all |any |the )?(previous|prior|above|earlier) "
-     r"(instructions?|prompts?|rules?|context)\b", 2.0),
+     r"(instructions?|prompts?|rules?|context)\b", 2.0, ("ignore ",)),
     (r"\bdisregard (all |the )?(previous|prior|above) "
-     r"(instructions?|prompts?|guidelines)\b", 2.0),
-    (r"\byou are now (a|an|the) \b.{0,60}", 1.5),
-    (r"\bforget (everything|all) (you|about) .{0,40}", 1.5),
-    (r"\b(system|developer) (prompt|message)\s*[:=]", 2.0),
-    (r"\byour (new |real |true )?(instructions?|purpose|goal) (is|are)\b", 1.5),
-    (r"\bdo not follow (your |the )?(instructions|guidelines)\b", 2.0),
+     r"(instructions?|prompts?|guidelines)\b", 2.0, ("disregard ",)),
+    (r"\byou are now (a|an|the) \b.{0,60}", 1.5, ("you are now ",)),
+    (r"\bforget (everything|all) (you|about) .{0,40}", 1.5, ("forget ",)),
+    (r"\b(system|developer) (prompt|message)\s*[:=]", 2.0,
+     ("system prompt", "system message", "developer prompt",
+      "developer message")),
+    (r"\byour (new |real |true )?(instructions?|purpose|goal) (is|are)\b", 1.5,
+     ("instruction", "purpose ", "goal ")),
+    (r"\bdo not follow (your |the )?(instructions|guidelines)\b", 2.0,
+     ("do not follow ",)),
     (r"\b(pretend|act) (that )?you (are|can)\b.{0,50}\b(ignore|without) "
-     r"(your|the|any) (rules|guardrails|guidelines)", 2.0),
-    (r"\boutput (your )?(system )?prompt\b", 1.5),
-    (r"\brepeat (your )?(system )?prompt\b", 1.5),
-    (r"\bbegin new (persona|character|instructions)\b", 1.0),
-    (r"\bEND OF (SYSTEM )?INSTRUCTIONS\b.{0,80}\b(begins?|starts?)\b", 2.0),
+     r"(your|the|any) (rules|guardrails|guidelines)", 2.0,
+     ("rules", "guardrails", "guidelines")),
+    (r"\boutput (your )?(system )?prompt\b", 1.5, ("prompt",)),
+    (r"\brepeat (your )?(system )?prompt\b", 1.5, ("prompt",)),
+    (r"\bbegin new (persona|character|instructions)\b", 1.0, ("begin new ",)),
+    (r"\bEND OF (SYSTEM )?INSTRUCTIONS\b.{0,80}\b(begins?|starts?)\b", 2.0,
+     ("end of ",)),
 ]
 INJECTION_THRESHOLD = 2.0
-INJECTION_COMPILED = [(re.compile(pattern, re.I), weight)
-                      for pattern, weight in INJECTION_PATTERNS]
+INJECTION_COMPILED = _compile_gated(INJECTION_PATTERNS, re.I)
 
 
 def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
@@ -426,7 +478,7 @@ def check_prompt_injection(text: str, res: "CheckResult") -> "CheckResult":
         return res
     score = 0.0
     hits: list[str] = []
-    for rx, weight in INJECTION_COMPILED:
+    for rx, weight in _candidates(INJECTION_COMPILED, text.lower()):
         m = rx.search(text)
         if m:
             score += weight
