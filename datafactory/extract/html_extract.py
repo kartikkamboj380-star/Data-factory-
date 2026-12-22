@@ -205,7 +205,9 @@ def _render_text(node: Any) -> str:
     if name in ("p", "div", "section", "article", "li", "blockquote",
                 "figcaption", "td", "th", "dd", "dt"):
         inner = "".join(_render_text(c) for c in node.children)
-        prefix = "- " if name == "li" else ""
+        # a fence must start its own line to stay a code block
+        prefix = ("- " if name == "li"
+                  and not inner.strip().startswith("```") else "")
         return f"\n\n{prefix}{inner.strip()}\n\n" if inner.strip() else ""
     if name in ("h1", "h2", "h3", "h4", "h5", "h6"):
         level = int(name[1])
@@ -239,6 +241,10 @@ def _render_text(node: Any) -> str:
                     rows.append("|" + "---|" * len(cells))
         return "\n\n" + "\n".join(rows) + "\n\n" if rows else ""
     if name in ("ul", "ol"):
+        if node.find("pre"):
+            # flattening to one line per item would destroy the code
+            return "\n\n" + "".join(_render_text(c)
+                                    for c in node.children) + "\n\n"
         parts = []
         for i, li in enumerate(node.find_all("li", recursive=False), 1):
             t = li.get_text(" ", strip=True)
@@ -250,11 +256,27 @@ def _render_text(node: Any) -> str:
 
 
 _WS_RE = re.compile(r"[ \t\r\f\v]+")
-_NL_RE = re.compile(r"\n{3,}")
 
 
 def _collapse_whitespace(text: str) -> str:
+    """Normalize spacing outside code fences; code keeps its indentation."""
     text = text.replace("\r\n", "\n").replace("\xa0", " ")
-    lines = [_WS_RE.sub(" ", ln).rstrip() for ln in text.split("\n")]
-    text = "\n".join(lines)
-    return _NL_RE.sub("\n\n", text)
+    out: list[str] = []
+    in_code = False
+    blank = 0
+    for line in text.split("\n"):
+        fence = line.lstrip().startswith("```")
+        if not in_code:
+            line = _WS_RE.sub(" ", line).rstrip()
+            if fence:
+                line = line.lstrip()
+            blank = blank + 1 if not line else 0
+            if blank > 1:
+                continue
+        else:
+            line = line.rstrip()
+        if fence:
+            in_code = not in_code
+            blank = 0
+        out.append(line)
+    return "\n".join(out)

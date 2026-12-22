@@ -17,6 +17,7 @@ from ..licensing import normalize_license
 from ..records import Record
 from ..util import now_iso
 from .html_extract import extract_main_content
+from .markup import clean_markdown, looks_like_rst, rst_to_markdown
 from .structured_extract import (extract_json_ld, jsonld_to_text,
                                  npm_json_to_fields, pypi_json_to_fields,
                                  looks_like_npm, looks_like_pypi)
@@ -24,6 +25,16 @@ from .structured_extract import (extract_json_ld, jsonld_to_text,
 log = logging.getLogger("datafactory.normalize")
 
 _FRONT_MATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", re.S)
+_MARKDOWN_TYPES = ("text/markdown", "text/x-markdown")
+_RST_TYPES = ("text/x-rst", "text/prs.fallenstein.rst")
+_HTML_BODY_RE = re.compile(r"<(p|div|h[1-6]|article|pre)\b", re.I)
+
+
+def _to_markdown(text: str, ctype: str) -> str:
+    """Markdown/RST source -> clean markdown (never through the HTML parser)."""
+    if ctype.startswith(_RST_TYPES) or looks_like_rst(text):
+        text = rst_to_markdown(text)
+    return clean_markdown(text)
 
 
 def _host(url: str) -> str:
@@ -108,27 +119,42 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
     if not body:
         return []
 
+    is_markup = ctype.startswith(_MARKDOWN_TYPES + _RST_TYPES)
+
     # ------------------------------------------------------------- JSON
-    if "json" in ctype or body.lstrip()[:1] in (b"{", b"["):
+    payload: Any = None
+    looks_json = not is_markup and body.lstrip()[:1] in (b"{", b"[")
+    if "json" in ctype or looks_json:
         try:
             payload = json.loads(body.decode("utf-8", "replace"))
         except json.JSONDecodeError:
-            return []
+            if "json" in ctype:
+                return []
+            # plain text that merely starts with "[" or "{"
+    if payload is not None:
         if isinstance(payload, dict) and (looks_like_pypi(payload)
                                           or looks_like_npm(payload)):
             fields = (pypi_json_to_fields(payload) if looks_like_pypi(payload)
                       else npm_json_to_fields(payload))
             if not fields.get("body"):
                 return []
-            # HTML bodies (common in PyPI long descriptions) -> main content
             body = str(fields["body"])
-            ctype = str(fields.get("content_type", ""))
-            if ctype.startswith("text/html") or re.search(
-                    r"<(p|div|h[1-6]|article|pre)\b", body[:3000], re.I):
+            ctype = str(fields.get("content_type", "")).lower()
+            declared_markup = ctype.startswith(_MARKDOWN_TYPES + _RST_TYPES)
+            # HTML bodies (some PyPI long descriptions) -> main content.
+            # Markdown/RST with embedded HTML must not go this way: the HTML
+            # parser loses its structure and code indentation.
+            if ctype.startswith("text/html") or (
+                    not declared_markup and not ctype.startswith("text/plain")
+                    and body.lstrip().startswith("<")
+                    and _HTML_BODY_RE.search(body[:3000])):
                 extraction = extract_main_content(body, url=item.url)
                 if len(extraction.text) > 80:
                     fields["body"] = extraction.text
                     fields["content_type"] = "text/markdown"
+            elif declared_markup or not ctype or looks_like_rst(body):
+                fields["body"] = _to_markdown(body, ctype)
+                fields["content_type"] = "text/markdown"
             rec = _json_api_record(item, fields, topic)
             if len(rec.text) < 80:
                 return []
@@ -150,7 +176,7 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
         return []
 
     # ------------------------------------------------------------- HTML
-    if "html" in ctype or body.lstrip()[:1] == b"<":
+    if "html" in ctype or (not is_markup and body.lstrip()[:1] == b"<"):
         html = body.decode("utf-8", "replace")
         extraction = extract_main_content(html, url=item.url)
         records: list[Record] = []
@@ -182,11 +208,13 @@ def _extract(item: RawItem, topic: str) -> list[Record]:
     # ------------------------------------------------- plain text / markdown
     text = body.decode("utf-8", "replace")
     text = _FRONT_MATTER_RE.sub("", text, count=1)
+    if is_markup:
+        text = _to_markdown(text, ctype)
     if len(text.strip()) < 80:
         return []
     rec = _base_record(item)
     rec.text = text.strip()
-    rec.content_type = "markdown" if ctype in ("text/markdown", "text/x-markdown") \
+    rec.content_type = "markdown" if is_markup \
         or text.lstrip().startswith(("#", "```")) else "text"
     rec.topic = topic
     rec.extracted_at = now_iso()

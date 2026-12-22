@@ -211,6 +211,9 @@ def is_navigation_or_marketing(text: str) -> tuple[bool, str]:
     return False, ""
 
 
+_STRUCTURED_LINE_RE = re.compile(r"^\s*(?:[-*+]\s|\d+[.)]\s|\||#{1,6}\s|>)")
+
+
 def chunk_completeness(text: str) -> dict[str, Any]:
     """Detect chunks that begin/end mid-sentence or inside a code fence."""
     t = (text or "").strip()
@@ -224,7 +227,10 @@ def chunk_completeness(text: str) -> dict[str, Any]:
         out["starts_mid"] = True
         out["reasons"].append("starts_lowercase_or_continuation")
     last = t[-1]
-    if last not in ".!?:\u2026\")'\u3002\uff01\u0964" and not t.endswith("```"):
+    last_line = t[t.rfind("\n") + 1:]
+    # lists, tables and headings legitimately end without punctuation
+    if last not in ".!?:\u2026\")'\u3002\uff01\u0964`|]}" \
+            and not _STRUCTURED_LINE_RE.match(last_line):
         out["ends_mid"] = True
         out["reasons"].append("ends_without_sentence_terminal")
     fences = t.count("```")
@@ -249,20 +255,27 @@ def trim_incomplete(text: str, min_len: int = 200) -> tuple[str, list[str]]:
     comp = chunk_completeness(t)
     if comp["inside_code_block"]:
         return t, ["cannot_trim_inside_code_block"]
-    parts = [p for p in _SENT_SPLIT_RE.split(t) if p and p.strip()]
-    if len(parts) <= 1:
+    # sentence spans into the original string, so trimming is a slice and the
+    # remaining layout (lines, lists, code) is preserved exactly
+    spans, pos = [], 0
+    for m in _SENT_SPLIT_RE.finditer(t):
+        spans.append((pos, m.start()))
+        pos = m.end()
+    spans.append((pos, len(t)))
+    spans = [(a, b) for a, b in spans if t[a:b].strip()]
+    if len(spans) <= 1:
         if comp["starts_mid"] or comp["ends_mid"]:
             return t, ["trim_rejected_too_short"]
         return t, ["single_sentence"]
     start = 0
-    end = len(parts)
-    if comp["starts_mid"] and len(parts[0]) < 200:
+    end = len(spans)
+    if comp["starts_mid"] and spans[0][1] - spans[0][0] < 200:
         start = 1
         actions.append("trimmed_partial_leading_sentence")
-    if comp["ends_mid"] and len(parts[-1]) < 200:
+    if comp["ends_mid"] and spans[-1][1] - spans[-1][0] < 200:
         end -= 1
         actions.append("trimmed_partial_trailing_sentence")
-    trimmed = " ".join(p.strip() for p in parts[start:end]).strip()
+    trimmed = t[spans[start][0]:spans[end - 1][1]].strip() if start < end else ""
     if len(trimmed) < min_len:
         return t, actions + ["trim_rejected_too_short"]
     return trimmed, actions
