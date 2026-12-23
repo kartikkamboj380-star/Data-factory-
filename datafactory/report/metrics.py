@@ -133,14 +133,16 @@ class Metrics:
                          ledger_count: int) -> dict[str, Any]:
         """Recount records in the actual export files and compare.
 
-        Only ``.jsonl`` / ``.json`` files are line-counted (they are the
-        canonical record format); parquet/csv/txt are byte-verified only.
+        Only dataset ``data-*.jsonl`` files are line-counted (the canonical
+        record format); parquet/csv/txt are byte-verified only and the
+        ``source-*.jsonl`` provenance sidecar is reconciled separately by
+        :func:`reconcile_provenance`.
         """
         export_dir = Path(export_dir)
         counted = 0
         files_scanned = 0
         malformed = 0
-        for path in sorted(export_dir.glob("*.jsonl")):
+        for path in sorted(export_dir.glob("data-*.jsonl")):
             files_scanned += 1
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -196,3 +198,76 @@ class Metrics:
         except (OSError, KeyError):
             pass
         return data
+
+
+def reconcile_provenance(export_dir: str | Path) -> dict[str, Any]:
+    """Prove the dataset/source separation contract on real files.
+
+    Reads the dataset shards and the ``source-*.jsonl`` sidecar and checks:
+    every dataset id appears exactly once, every dataset record has a
+    provenance row, no orphan provenance rows, and the counts agree.
+    """
+    export_dir = Path(export_dir)
+    dataset_ids: list[str] = []
+    duplicate_ids: list[str] = []
+    seen: set[str] = set()
+    malformed = 0
+    leaks: list[str] = []
+    for path in sorted(export_dir.glob("data-*.jsonl")):
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    malformed += 1
+                    continue
+                rid = row.get("id", "")
+                if rid in seen:
+                    duplicate_ids.append(rid)
+                seen.add(rid)
+                dataset_ids.append(rid)
+                from ..schemas import has_provenance_leak
+                leak = has_provenance_leak(row)
+                if leak:
+                    leaks.append(f"{rid}:{','.join(leak)}")
+    source_ids: list[str] = []
+    seen_sources: set[str] = set()
+    duplicate_source_ids: list[str] = []
+    source_malformed = 0
+    for path in sorted(export_dir.glob("source-*.jsonl")):
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    source_malformed += 1
+                    continue
+                rid = row.get("id", "")
+                if rid in seen_sources:
+                    duplicate_source_ids.append(rid)
+                seen_sources.add(rid)
+                source_ids.append(rid)
+    dataset_set, source_set = set(dataset_ids), set(source_ids)
+    return {
+        "dataset_records": len(dataset_ids),
+        "dataset_unique_ids": len(dataset_set),
+        "duplicate_dataset_ids": duplicate_ids[:20],
+        "source_records": len(source_ids),
+        "missing_provenance": sorted(dataset_set - source_set)[:20],
+        "missing_provenance_count": len(dataset_set - source_set),
+        "orphan_sources": sorted(source_set - dataset_set)[:20],
+        "orphan_source_count": len(source_set - dataset_set),
+        "counts_match": len(dataset_ids) == len(source_ids),
+        "id_sets_match": dataset_set == source_set,
+        "malformed_dataset_lines": malformed,
+        "malformed_source_lines": source_malformed,
+        "provenance_leaks": leaks[:20],
+        "provenance_leak_count": len(leaks),
+        "separation_ok": (dataset_set == source_set and not duplicate_ids
+                          and not malformed and not source_malformed
+                          and not leaks),
+    }

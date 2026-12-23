@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
 import re
 import time
 from collections.abc import Iterable
 from functools import lru_cache
+from pathlib import Path
+from typing import Any
 
 _SIZE_UNITS = {
     "b": 1,
@@ -102,6 +106,36 @@ def file_sha256(path: str) -> str:
     for chunk in iter_file_chunks(path):
         h.update(chunk)
     return h.hexdigest()
+
+
+def atomic_write_text(path: str | Path, text: str) -> None:
+    """Write ``text`` atomically: temp file in the same dir, then rename.
+
+    A crash mid-write can never leave a truncated file at ``path`` — the
+    rename is the commit point (same filesystem, so it is atomic).
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def atomic_write_json(path: str | Path, obj: Any, indent: int = 2) -> None:
+    """Atomically write ``obj`` as pretty-printed JSON."""
+    atomic_write_text(path,
+                      json.dumps(obj, ensure_ascii=False, indent=indent,
+                                 default=str) + "\n")
 
 
 def now_iso() -> str:

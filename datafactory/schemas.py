@@ -16,7 +16,8 @@ import re
 from typing import Any
 
 from .licensing import allows_derivatives
-from .records import SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, Record
+from .records import (SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, Origin,
+                      Record)
 from .util import now_iso
 
 # --------------------------------------------------------------- definitions
@@ -227,12 +228,12 @@ def to_instruction_io(rec: Record) -> dict[str, Any] | None:
         "instruction": instruction,
         "input": given,
         "output": output,
+        # v0.6: adapters keep identity/topic labels only.  License and
+        # source_url live in source.jsonl (join by id) — the dataset file
+        # never carries provenance.
         "meta": {"id": rec.id, "record_type": rec.record_type,
                  "topic": rec.topic, "difficulty": rec.difficulty, **extra,
-                 "language": rec.language, "license": rec.license,
-                 "redistributable": bool((rec.license or "").strip())
-                 and allows_derivatives(rec.license),
-                 "source_url": rec.source_url},
+                 "language": rec.language},
     }
 
 
@@ -342,3 +343,153 @@ def export_view(rec: Record) -> dict[str, Any]:
         "origin": rec.origin,
         "created_at": rec.collected_at or now_iso(),
     }
+
+
+# ---------------------------------------------------------------------------
+# v0.6 dataset/source separation (mission §2 contract)
+# The canonical export is TWO files: a clean training dataset and a separate
+# provenance sidecar.  ``dataset_view`` carries training content only;
+# ``source_view`` maps every dataset record id to where it came from and how
+# it was judged.  ``export_view`` (above) is the legacy combined view kept
+# for backward-compatible consumers.
+EXPORT_SCHEMA_VERSION = "3.0"
+
+# fields every dataset row has, in stable order (machine-checked: these are
+# also the columns CSV/Parquet dataset exports keep)
+DATASET_FIELDS = ("id", "record_type", "schema_version", "text", "title",
+                  "prompt", "content", "fields", "topic", "subtopic",
+                  "language", "difficulty", "region", "content_type",
+                  "origin", "created_at")
+
+# a dataset row must never contain these (they live in source.jsonl)
+_PROVENANCE_FIELD_RE = re.compile(
+    r"^(source|quality|verdict|trust|license|collected_at|extraction|http_|"
+    r"duplicate_of|checks|verification)")
+
+
+def dataset_view(rec: Record) -> dict[str, Any]:
+    """The clean training row: content + typed fields + task labels only.
+
+    No source URLs, no provider metadata, no license, no retrieval logs and
+    no quality/verification blocks.  ``tests/test_source_separation.py``
+    asserts this mechanically.
+    """
+    return {
+        "id": rec.id,
+        "record_type": rec.record_type,
+        "schema_version": EXPORT_SCHEMA_VERSION,
+        "text": rec.text,
+        "title": rec.title,
+        "prompt": _prompt_of(rec),
+        "content": _content_of(rec),
+        "fields": rec.fields,
+        "topic": rec.topic,
+        "subtopic": rec.subtopic,
+        "language": rec.language,
+        "difficulty": rec.difficulty,
+        "region": rec.region,
+        "content_type": rec.content_type,
+        # synthetic records must be identifiable as such in the dataset file
+        # itself (mission §2); "collected" is the default origin
+        "origin": rec.origin or Origin.COLLECTED.value,
+        "created_at": rec.collected_at or now_iso(),
+    }
+
+
+def source_view(rec: Record) -> dict[str, Any]:
+    """The provenance row for one dataset record (source.jsonl).
+
+    Maps ``id`` to where the record came from, its license/rights status,
+    when it was retrieved, how it was extracted, and the full quality
+    verdict with per-check evidence.  Unknown/missing provenance is recorded
+    as such — never fabricated, never marked verified without evidence.
+    """
+    from .licensing import license_family
+    from .quality.trust import trust_labels  # quality imports schemas
+
+    lic = (rec.license or "").strip()
+    license_status = "declared" if lic else "unknown"
+    sources: list[dict[str, Any]] = []
+    if rec.source_url or rec.source_provider or rec.source_id:
+        sources.append({
+            "provider": rec.source_provider or "",
+            "url": rec.source_url or "",
+            "repository_or_dataset": rec.source_id or "",
+            "license": lic,
+            "license_family": license_family(lic) if lic else "unknown",
+            "retrieved_at": rec.collected_at or "",
+            "http_status": rec.http_status or 0,
+            "content_bytes": rec.content_bytes or 0,
+            "role": "primary",
+        })
+    # genuinely derived-from-multiple-inputs records: corroborating sources
+    # recorded by the verifier become additional provenance entries
+    for ev in rec.verification_evidence:
+        for url in (ev.get("urls") or [])[:4]:
+            if url and url != rec.source_url:
+                sources.append({
+                    "provider": "",
+                    "url": url,
+                    "repository_or_dataset": "",
+                    "license": "",
+                    "license_family": "unknown",
+                    "retrieved_at": rec.collected_at or "",
+                    "http_status": 0,
+                    "content_bytes": 0,
+                    "role": "corroboration",
+                })
+    checks_passed = [e["validator"] for e in rec.verification_evidence
+                     if e.get("status") == "PASS"]
+    checks_failed = [e["validator"] for e in rec.verification_evidence
+                     if e.get("status") == "FAIL"]
+    return {
+        "id": rec.id,
+        "dataset_schema_version": EXPORT_SCHEMA_VERSION,
+        "origin": rec.origin or Origin.COLLECTED.value,
+        "sources": sources,
+        "license": lic,
+        "license_status": license_status,
+        "verdict": rec.verdict,
+        "trust": trust_labels(rec),
+        "quality": {
+            "status": rec.verdict,
+            "checks_passed": checks_passed,
+            "checks_failed": checks_failed,
+            "evidence": rec.verification_evidence,
+            "reason_codes": list(rec.verdict_reasons),
+            "quality_scores": dict(rec.quality_scores),
+        },
+        "duplicate_of": rec.duplicate_of or "",
+        "extraction": dict(rec.extraction) if rec.extraction else {},
+        "pipeline": {
+            "engine": "DATA FACTORY (datafactory)",
+            "record_schema": SCHEMA_VERSION,
+        },
+        "synthetic": rec.origin == Origin.SYNTHETIC.value,
+    }
+
+
+def has_provenance_leak(row: dict[str, Any]) -> list[str]:
+    """Keys of a dataset row that carry provenance (must be empty list).
+
+    Used by tests and by ``datafactory validate`` to mechanically prove the
+    separation contract on real exported files.
+    """
+    return [k for k in row if _PROVENANCE_FIELD_RE.match(k)]
+
+
+def validate_dataset_row(row: dict[str, Any]) -> list[str]:
+    """Structural check of one exported dataset row (clean schema v3)."""
+    issues: list[str] = []
+    if not row.get("id"):
+        issues.append("dataset:missing_id")
+    if not row.get("record_type"):
+        issues.append("dataset:missing_record_type")
+    if row.get("schema_version") != EXPORT_SCHEMA_VERSION:
+        issues.append("dataset:schema_version_mismatch")
+    leaks = has_provenance_leak(row)
+    if leaks:
+        issues.append("dataset:provenance_leak:" + ",".join(leaks))
+    if not row.get("text") and not row.get("fields"):
+        issues.append("dataset:empty_content")
+    return issues

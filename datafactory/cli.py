@@ -90,9 +90,50 @@ def _build_config(args: argparse.Namespace) -> Config:
         overrides["log_level"] = args.log_level
     cfg = load_config(getattr(args, "config", None), overrides)
     cfg.hardware_mode = getattr(args, "hardware", None) or "auto"
-    cfg.max_ram_mb = getattr(args, "max_ram_mb", None) or 0
+    cfg.max_ram_mb = _parse_ram_budget(getattr(args, "max_ram_mb", None))
+    workers = getattr(args, "workers", None)
+    if workers and str(workers).lower() != "auto":
+        try:
+            cfg.workers = max(1, int(workers))
+        except ValueError as exc:
+            raise SystemExit(f"error: --workers expects auto|N: {exc}") from exc
+    batch = getattr(args, "batch_size", None)
+    if batch and str(batch).lower() != "auto":
+        try:
+            overrides.setdefault("collect", {})
+            cfg.collect.batch_size = max(1, int(batch))
+        except ValueError as exc:
+            raise SystemExit(f"error: --batch-size expects auto|N: {exc}") \
+                from exc
+    if getattr(args, "device", None):
+        cfg.device = args.device
     return cfg
 
+
+
+def _add_hardware_args(sp: argparse.ArgumentParser) -> None:
+    """Hardware/resource flags shared by create / plan / run (mission §5).
+
+    ``--hardware`` is the mode flag (auto|cpu|gpu|hybrid); ``--workers``,
+    ``--batch-size``, ``--memory-budget`` and ``--device`` are overrides.
+    The older ``--max-ram-mb`` spelling keeps working.
+    """
+    sp.add_argument("--hardware", "--mode", dest="hardware", default=None,
+                    choices=["auto", "cpu", "gpu", "hybrid"],
+                    help="hardware mode: auto (default) | cpu | gpu | "
+                         "hybrid (auto falls back to CPU honestly)")
+    sp.add_argument("--workers", default=None,
+                    help="'auto' or N: worker override (default: auto per "
+                         "stage from the hardware profile)")
+    sp.add_argument("--batch-size", default=None, dest="batch_size",
+                    help="'auto' or N: records per processing batch")
+    sp.add_argument("--memory-budget", "--max-ram-mb", dest="max_ram_mb",
+                    default=None,
+                    help="RAM working budget, e.g. '15GB' or MB number; "
+                         "default: 15 GiB target scaled to the machine")
+    sp.add_argument("--device", default=None,
+                    choices=["auto", "cpu", "cuda"],
+                    help="compute device for optional GPU stages")
 
 # ---------------------------------------------------------------- commands
 def cmd_init(args: argparse.Namespace) -> int:
@@ -262,6 +303,14 @@ def cmd_plan(args: argparse.Namespace) -> int:
     prof = HardwareProfile.detect(mode=cfg.hardware_mode,
                                   max_ram_mb=cfg.max_ram_mb)
     budget = prof.collection_budget(plan.target_bytes, cfg.workdir)
+    if getattr(args, "json", False):
+        structured = plan.structured()
+        if not getattr(args, "show_queries", False):
+            for s in structured["subtopics"]:
+                s["queries"] = [f"<{len(s['queries'])} queries>"]
+        print(json.dumps(structured, indent=2, ensure_ascii=False,
+                         default=str))
+        return 0
     print(json.dumps({
         "instruction": instruction,
         "dataset_name": plan.dataset_name,
@@ -299,13 +348,37 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Print the hardware/resource report (CPU, RAM, disk, GPU, tuning)."""
+    from .accel import describe_for_report
     from .hardware import HardwareProfile, format_hardware_report
-    prof = HardwareProfile.detect(mode=args.mode,
-                                  max_ram_mb=args.max_ram_mb or 0)
+    prof = HardwareProfile.detect(mode=getattr(args, "hardware", None)
+                                  or getattr(args, "mode", None) or "auto",
+                                  max_ram_mb=_parse_ram_budget(
+                                      getattr(args, "max_ram_mb", None)))
     print(format_hardware_report(prof))
+    print("  gpu accel        : "
+          f"{describe_for_report()['gpu_acceleration']}")
     if args.json:
-        print(json.dumps(prof.to_dict(), indent=2, ensure_ascii=False))
+        print(json.dumps({**prof.to_dict(),
+                          "gpu_acceleration": describe_for_report()},
+                         indent=2, ensure_ascii=False))
     return 0
+
+
+def _parse_ram_budget(value: object) -> int:
+    """MB int from '--memory-budget 15GB' / '--max-ram-mb 4096'."""
+    if value in (None, "", 0, "0"):
+        return 0
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    try:
+        from .util import parse_size
+        return int(parse_size(text) / 1_000_000)  # bytes -> MB
+    except ValueError as exc:
+        raise SystemExit(f"error: cannot parse --memory-budget {text!r}: "
+                         f"{exc}") from exc
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
@@ -456,11 +529,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="difficulty focus")
     sp.add_argument("--quality", default=None,
                     choices=["fast", "balanced", "strict"])
-    sp.add_argument("--hardware", default="auto",
-                    choices=["auto", "cpu", "gpu"],
-                    help="hardware mode (auto falls back to CPU honestly)")
-    sp.add_argument("--max-ram-mb", type=int, default=None,
-                    dest="max_ram_mb")
+    _add_hardware_args(sp)
     sp.add_argument("--provider", action="append", dest="provider",
                     help="force provider(s), repeatable")
     sp.add_argument("--format", action="append",
@@ -481,8 +550,8 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     sp.set_defaults(func=cmd_create)
 
-    sp = sub.add_parser("plan", help="dry-run: show the plan and resource "
-                        "estimate without collecting")
+    sp = sub.add_parser("plan", help="dry-run: show the structured plan and "
+                        "resource estimate without collecting")
     sp.add_argument("instruction", nargs="*", help="dataset instruction")
     sp.add_argument("--topic", default=None)
     sp.add_argument("--target-size", default=None, dest="target_size")
@@ -493,11 +562,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--record-types", default=None, dest="record_types")
     sp.add_argument("--difficulty", default=None)
     sp.add_argument("--language", default=None)
+    _add_hardware_args(sp)
+    sp.add_argument("--json", action="store_true", dest="json",
+                    help="print the versioned structured plan (JSON)")
+    sp.add_argument("--show-queries", action="store_true",
+                    dest="show_queries", help="include per-subtopic queries")
     sp.set_defaults(func=cmd_plan)
 
     sp = sub.add_parser("doctor", help="hardware/resource report")
-    sp.add_argument("--mode", default="auto",
-                    choices=["auto", "cpu", "gpu"])
+    sp.add_argument("--mode", "--hardware", dest="hardware", default="auto",
+                    choices=["auto", "cpu", "gpu", "hybrid"])
     sp.add_argument("--max-ram-mb", type=int, default=None,
                     dest="max_ram_mb")
     sp.add_argument("--json", action="store_true", dest="json")
@@ -534,11 +608,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--adapter", default=None,
                     choices=["chat", "instruction_io"],
                     help="fine-tuning export adapter (default: canonical)")
-    sp.add_argument("--hardware", default=None,
-                    choices=["auto", "cpu", "gpu"],
-                    help="hardware mode")
-    sp.add_argument("--max-ram-mb", type=int, default=None,
-                    dest="max_ram_mb")
+    _add_hardware_args(sp)
     sp.add_argument("--include-unknown-license", action="store_true",
                     help="keep records with unknown licenses (internal use; "
                          "they are marked redistributable=false)")

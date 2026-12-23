@@ -404,12 +404,16 @@ def test_r7_strict_e2e_exports_only_verified(local_site, tmp_path):
     assert result["records_exported"] == 1
     assert result["records_quarantined"] == 3
     export_dir = orch.workdir / "export" / result["dataset_name"]
-    for line in (export_dir / "data-00000.jsonl").read_text().splitlines():
+    for line in (export_dir / "source-00000.jsonl").read_text().splitlines():
         if not line.strip():
             continue
-        rec = json.loads(line)
-        assert rec["verdict"] == "VERIFIED", \
+        srow = json.loads(line)
+        assert srow["verdict"] == "VERIFIED", \
             "strict export must contain VERIFIED records only"
+    # dataset rows carry no verdict at all (clean contract)
+    for line in (export_dir / "data-00000.jsonl").read_text().splitlines():
+        rec = json.loads(line)
+        assert "verdict" not in rec
     m = json.loads((export_dir / "manifest.json").read_text())
     assert m["extra"]["quality_policy"]["name"] == "strict"
     assert m["extra"]["quality_policy"]["allowed_verdicts"] == ["VERIFIED"]

@@ -41,6 +41,8 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
                    created_at: str | None = None,
                    target_tolerance: float = 0.03,
                    splits: dict[str, int] | None = None,
+                   source_files: list[dict[str, Any]] | None = None,
+                   provenance: dict[str, Any] | None = None,
                    extra: dict[str, Any] | None = None) -> dict[str, Any]:
     exported_bytes = sum(
         f.get("bytes", 0)
@@ -58,6 +60,15 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
             p = Path(f["path"])
             if p.exists():
                 checksums[str(p)] = file_sha256(str(p))
+    source_checksums: dict[str, str] = {}
+    source_records = 0
+    source_bytes = 0
+    for f in source_files or []:
+        p = Path(f["path"])
+        source_records += f.get("records", 0)
+        source_bytes += f.get("bytes", 0)
+        if p.exists():
+            source_checksums[str(p)] = file_sha256(str(p))
 
     manifest: dict[str, Any] = {
         "dataset_name": dataset_name,
@@ -119,6 +130,22 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
         "file_checksums_sha256": checksums,
         "splits": (splits if splits is not None
                    else {"train": exported_records}),
+        # v0.6: the provenance sidecar and its reconciliation.  The clean
+        # dataset file and source.jsonl are separate by contract; this block
+        # proves every exported record is traceable exactly once.
+        "source_files": source_files or [],
+        "source_checksums_sha256": source_checksums,
+        "provenance": {
+            "dataset_records": exported_records,
+            "source_records": source_records,
+            "source_bytes": source_bytes,
+            "counts_match": bool(
+                provenance.get("counts_match", False)) if provenance
+            else source_records == exported_records,
+            **(provenance or {}),
+            "layout": "dataset shards (data-*) + source.jsonl sidecar; "
+                      "provenance fields never appear in dataset rows",
+        },
     }
     if extra:
         manifest["extra"] = extra
@@ -126,11 +153,12 @@ def build_manifest(*, dataset_name: str, topic: str, dataset_type: str,
 
 
 def write_manifest(manifest: dict[str, Any], out_dir: Path) -> Path:
+    """Atomically write manifest.json (crash-safe: tmp + rename)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "manifest.json"
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    from ..util import atomic_write_json
+    atomic_write_json(path, manifest)
     log.info("manifest written: %s", path)
     return path
 

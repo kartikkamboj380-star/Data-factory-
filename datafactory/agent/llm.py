@@ -157,3 +157,55 @@ def build_llm(cfg: LLMConfig) -> LLMClient | None:
         log.warning("LLM init failed (%s); falling back to deterministic mode",
                     exc)
     return None
+
+
+# ----------------------------------------------------------- v0.6 hardening
+class TransientLLMError(Exception):
+    """A retryable transport-level failure (timeouts, 5xx, connection)."""
+
+
+async def chat_with_retry(client: LLMClient, messages: list[dict[str, Any]],
+                          tools: list[dict[str, Any]] | None = None, *,
+                          timeout_seconds: float = 60.0,
+                          max_retries: int = 2,
+                          max_response_bytes: int = 1_000_000
+                          ) -> LLMResponse:
+    """Call ``client.chat`` with timeout, bounded retries and size caps.
+
+    Retries only transient transport errors with exponential backoff +
+    jitter; HTTP 4xx (bad request/auth) fail immediately.  Oversized or
+    malformed responses raise :class:`TransientLLMError`-free ValueError so
+    callers fall back to the deterministic planner.
+    """
+    import asyncio
+    import random as _random
+
+    last_error: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            resp = await asyncio.wait_for(
+                client.chat(messages, tools=tools), timeout=timeout_seconds)
+            raw_len = len(json.dumps(resp.raw, default=str))
+            if raw_len > max_response_bytes:
+                raise ValueError(
+                    f"LLM response exceeds the {max_response_bytes} byte "
+                    "limit; refusing to trust it")
+            # schema-level sanity: tool arguments must be dicts of bounded size
+            for tc in resp.tool_calls:
+                blob = json.dumps(tc.arguments, default=str)
+                if len(blob) > max_response_bytes // 2:
+                    raise ValueError("tool arguments exceed the size limit")
+            return resp
+        except (asyncio.TimeoutError, httpx.TransportError,
+                httpx.HTTPStatusError) as exc:
+            status = getattr(exc, "response", None)
+            if status is not None and status.status_code < 500:
+                raise          # permanent: auth/bad request — do not retry
+            last_error = exc
+            if attempt < max_retries:
+                delay = min(30.0, (2 ** attempt) * 0.5 + _random.random())
+                log.warning("LLM call failed (%s: %s); retry %d/%d in %.1fs",
+                            type(exc).__name__, exc, attempt + 1,
+                            max_retries, delay)
+                await asyncio.sleep(delay)
+    raise last_error if last_error else RuntimeError("LLM call failed")
