@@ -400,30 +400,92 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
-    """Validate a JSONL dataset against the record schemas (independent)."""
-    from .records import record_from_json
-    from .schemas import SCHEMA_VERSION, validate_export_set
+    """Validate a JSONL file against the v0.6 contracts (independent).
+
+    Detects the file kind from its rows: clean dataset rows (schema 3.0),
+    the provenance sidecar (``sources`` rows), fine-tuning adapter rows, or
+    legacy combined rows (schema 2.x).  Clean dataset rows additionally get
+    the provenance-leak check — the separation contract, verified per row.
+    """
+    from .records import Record
+    from .schemas import (EXPORT_SCHEMA_VERSION, SCHEMA_VERSION,
+                          validate_dataset_row, validate_record)
     path = Path(args.input)
     if not path.exists():
         print(f"error: {path} does not exist", file=sys.stderr)
         return 2
-    records = []
+    kinds = {"dataset": 0, "source": 0, "adapter": 0, "legacy": 0}
     malformed = 0
+    issue_counts: dict[str, int] = {}
+    ids: list[str] = []
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for i, line in enumerate(fh, 1):
             line = line.strip()
             if not line:
                 continue
             try:
-                records.append(record_from_json(line))
+                row = json.loads(line)
             except json.JSONDecodeError:
                 malformed += 1
                 if malformed <= 5:
                     print(f"  malformed JSON on line {i}")
-    summary = validate_export_set(records)
-    summary["file"] = str(path)
-    summary["malformed_lines"] = malformed
-    summary["schema_version"] = SCHEMA_VERSION
+                continue
+            issues: list[str] = []
+            if isinstance(row, dict) and "sources" in row \
+                    and "dataset_schema_version" in row:
+                kinds["source"] += 1
+                ids.append(row.get("id", ""))
+                if not row.get("id"):
+                    issues.append("source:missing_id")
+                if not isinstance(row.get("sources"), list):
+                    issues.append("source:sources_not_a_list")
+                if row.get("license_status") not in ("declared", "unknown"):
+                    issues.append("source:bad_license_status")
+                if not row.get("verdict"):
+                    issues.append("source:missing_verdict")
+            elif isinstance(row, dict) and "record_type" not in row \
+                    and ("messages" in row or "instruction" in row):
+                kinds["adapter"] += 1
+                if not row.get("messages") and not row.get("instruction"):
+                    issues.append("adapter:empty_content")
+            elif isinstance(row, dict) and row.get("schema_version") == \
+                    EXPORT_SCHEMA_VERSION:
+                kinds["dataset"] += 1
+                ids.append(row.get("id", ""))
+                issues += validate_dataset_row(row)
+                rec = Record.from_dict(row)
+                rec.schema_version = EXPORT_SCHEMA_VERSION
+                issues += [x for x in validate_record(rec)
+                           if not x.startswith("dataset:")]
+            else:
+                kinds["legacy"] += 1
+                try:
+                    rec = Record.from_dict(row)
+                except TypeError:
+                    issues.append("legacy:unknown_fields")
+                    rec = Record()
+                issues += validate_record(rec)
+                ids.append(getattr(rec, "id", ""))
+            for issue in issues:
+                issue_counts[issue] = issue_counts.get(issue, 0) + 1
+    dupes = [i for i in set(ids) if ids.count(i) > 1 and i]
+    total = sum(kinds.values())
+    summary = {
+        "file": str(path),
+        "file_kind": (max(kinds, key=kinds.get) if total else "empty"),
+        "rows": kinds,
+        "records": total,
+        "unique_ids": len(set(i for i in ids if i)),
+        "duplicate_ids": dupes[:10],
+        "invalid_rows": sum(1 for _ in issue_counts),
+        "issues": issue_counts,
+        "valid": not issue_counts and not dupes,
+        "malformed_lines": malformed,
+        "record_schema_version": SCHEMA_VERSION,
+        "dataset_schema_version": EXPORT_SCHEMA_VERSION,
+        "note": "dataset rows carry training content only; provenance "
+                "belongs in source-*.jsonl (leak-checked per row)",
+    }
     strict_fail = args.strict and (not summary["valid"] or malformed)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     if strict_fail:

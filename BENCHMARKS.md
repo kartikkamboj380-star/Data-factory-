@@ -4,6 +4,43 @@ All numbers below are actual runs on the documented hardware with the exact
 commands shown. No target was invented: where sources ran out, we report
 the actual measured size.
 
+## 0.3 v0.6 upgrade vs main (16ee1e8) — same fixed input, same machine (2026-12-23)
+
+Hardware: 2 vCPU sandbox (no quota detected, affinity 2), 3.9 GB RAM, 20 GB
+disk, **no GPU**, Linux 6.1, Python 3.11.2. Input: deterministic 4000-doc
+corpus through the offline `local` provider (`benchmarks/bench_e2e.py`,
+`--docs 4000 --repeats 3`), same harness for both engines, dataset shards
+only (`data-*.jsonl`) counted.
+
+| Metric | main 16ee1e8 (3 runs) | v0.6 (3 runs) | Delta |
+|---|---|---|---|
+| Wall median (s) | **38.578** (min 37.617, max 38.739, σ 0.607) | 39.318 (min 37.604, max 40.806, σ 1.602) | +1.9% (within run variance) |
+| CPU time median (s) | 37.845 | 38.922 | +2.8% |
+| Exported records | 7268 | **7268 (identical)** | no quality change |
+| Exported dataset bytes | 33.4 MB | **18.9 MB** | −43% (provenance moved to `source-*.jsonl`) |
+| Peak RSS max | 189.9 MB | 184.2 MB | −3% |
+| Reconciled (all runs) | true | true | — |
+
+Reading the numbers honestly:
+
+* The **record count is identical** — the separation changed where metadata
+  lives, not what is accepted. Before the change, ~43% of every dataset row
+  was provenance; the training file is now clean and the sidecar carries it.
+* The wall-time delta (+1.9%) is **within the observed run-to-run spread**
+  (min times are equal at 37.6 s); the planner/query-generation work and the
+  extra sidecar writer are small. No speedup is claimed for this change.
+* **Planner latency** (`benchmarks/bench_planner.py`, 8 requests × 20
+  repeats, includes structured-plan construction + schema validation):
+  **0.428 ms median, 0.70 ms p95** per request — fully offline, no LLM
+  (`benchmarks/results/planner-v060.json`).
+* **GPU**: no compatible GPU exists in this environment; GPU stages report
+  NOT_RUN and no speedup is claimed. The GPU code path (torch probe,
+  batched MinHash, Jaccard verify) is unit-tested with mocks and CPU
+  fallbacks; real-hardware measurement is documented as blocked.
+
+Machine-readable results: `benchmarks/results/main-16ee1e8-4000.json`,
+`benchmarks/results/v060-4000.json`, `benchmarks/results/planner-v060.json`.
+
 ## 0.0 v0.4 before/after — same fixed input, same machine (2026-12-21)
 
 Benchmark: deterministic 400-doc corpus, `python -m datafactory.cli

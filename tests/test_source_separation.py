@@ -237,3 +237,53 @@ def test_e2e_quarantine_rows_carry_reason_codes(tmp_path):
         row = json.loads(line)
         assert row["id"]
         assert row["reason_codes"], "every quarantine row needs reasons"
+
+
+# ----------------------------------------------- validate/inspect awareness
+def test_validate_cl_files_and_inspect_reconciliation(tmp_path, capsys):
+    """`datafactory validate` understands both file kinds; `inspect` reports
+    provenance_ok for a v0.6 export directory."""
+    import json as _json
+
+    from datafactory.cli import cmd_validate
+    from datafactory.report.inspect import inspect_export
+
+    result = _run_export(tmp_path)
+    export_dir = Path(result["export_dir"])
+    data_file = sorted(export_dir.glob("data-*.jsonl"))[0]
+
+    args = type("A", (), {"input": str(data_file), "strict": True})()
+    assert cmd_validate(args) == 0
+    summary = _json.loads(capsys.readouterr().out.split("\nvalidation")[0]
+                          .rsplit("validation complete", 1)[0])
+    assert summary["file_kind"] == "dataset"
+    assert summary["valid"] is True
+
+    src_file = sorted(export_dir.glob("source-*.jsonl"))[0]
+    args2 = type("A", (), {"input": str(src_file), "strict": True})()
+    assert cmd_validate(args2) == 0
+    summary2 = _json.loads(capsys.readouterr().out.split("\nvalidation")[0]
+                           .rsplit("validation complete", 1)[0])
+    assert summary2["file_kind"] == "source"
+
+    inspected = inspect_export(export_dir)
+    assert inspected["records"] == result["records_exported"]
+    assert inspected["schema_valid"] is True
+    assert inspected["provenance_ok"] is True
+
+
+def test_validate_flags_leaked_legacy_rows(tmp_path, capsys):
+    """A dataset-kind row that carries provenance must fail strict."""
+    import json as _json
+
+    from datafactory.cli import cmd_validate
+    rec = _rec(9)
+    from datafactory.schemas import dataset_view
+    row = dataset_view(rec)
+    row["license"] = "MIT"                    # leak!
+    f = tmp_path / "leaky.jsonl"
+    f.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    args = type("A", (), {"input": str(f), "strict": True})()
+    assert cmd_validate(args) == 1            # strict: FAILED
+    out = capsys.readouterr().out
+    assert "provenance_leak" in out

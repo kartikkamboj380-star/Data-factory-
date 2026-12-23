@@ -33,6 +33,7 @@ from typing import Any
 
 from .. import __version__ as _ENGINE_VERSION
 from ..clean import CleanPipeline
+from ..clean.pipeline import CleanResult
 from ..collect.fetcher import AsyncFetcher
 from ..config import Config
 from ..discovery import (
@@ -1170,8 +1171,10 @@ class Orchestrator:
         atomic_write_text(staging / "README.md", _dataset_card(
             self.plan, outcome, counts, provenance))
         # quarantine: every considered-but-not-exported record with its
-        # reason codes (never silently discarded; compact rows, full records
-        # remain in the workdir rejected store)
+        # reason codes — cleaning-stage rejections (rejected store) AND
+        # export-stage admissions (license policy, verdict flags, budget),
+        # so nothing is silently discarded. Compact rows; full records stay
+        # in the workdir stores for audit/revalidation.
         if outcome.quarantined:
             with open(staging / "quarantine.jsonl", "w",
                       encoding="utf-8", newline="") as fh:
@@ -1186,6 +1189,8 @@ class Orchestrator:
                         "reason_codes": reasons,
                         "origin": rec.origin,
                     }, ensure_ascii=False) + "\n")
+                for row in outcome.quarantined_rows:
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         # the run report alongside the dataset
         try:
             from ..report.progress import build_report_markdown

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from typing import Any
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -38,6 +39,9 @@ class ExportOutcome:
     budget_skipped: int = 0
     source_written: int = 0
     reasons: ReasonReport = field(default_factory=ReasonReport)
+    # bounded per-row audit of export-stage quarantines (id + reasons), so
+    # quarantine.jsonl covers every considered-but-not-exported record
+    quarantined_rows: list[dict[str, Any]] = field(default_factory=list)
     attributions: dict[str, tuple[str, int]] = field(default_factory=dict)
     providers: Counter = field(default_factory=Counter)
     licenses: Counter = field(default_factory=Counter)
@@ -49,10 +53,21 @@ class ExportOutcome:
     verdicts: Counter = field(default_factory=Counter)
     splits: Counter = field(default_factory=Counter)
 
+    QUARANTINED_ROW_CAP = 5000
+
     def quarantine(self, rec: Record, reasons: list[str]) -> None:
         self.quarantined += 1
         for reason in reasons:
             self.reasons.add(reason, rec)
+        if len(self.quarantined_rows) < self.QUARANTINED_ROW_CAP:
+            self.quarantined_rows.append({
+                "id": rec.id,
+                "record_type": rec.record_type,
+                "topic": (rec.topic or "")[:120],
+                "verdict": rec.verdict,
+                "reason_codes": list(reasons),
+                "origin": rec.origin,
+            })
 
     def distributions(self, top: int = 30) -> dict[str, dict[str, int]]:
         tables = {

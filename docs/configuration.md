@@ -35,6 +35,10 @@ datafactory init --path config/default.yaml
 | `quality_profile` | str | `balanced` | `strict` / `balanced` / `fast` export gate |
 | `languages` | str | `""` | natural-language scope, e.g. `hi,en` (script gate); empty = named in the request, else English for an English request; `any` = every language |
 | `region` | str | `""` | regional context, e.g. `IN` for India-focused datasets |
+| `hardware_mode` | str | `auto` | v0.6: `auto` \| `cpu` \| `gpu` \| `hybrid` — auto uses GPU-capable stages only when a GPU is actually detected; requested-but-missing GPU falls back to CPU honestly |
+| `max_ram_mb` | int | `0` | RAM working budget; 0 = auto: **15 GiB target** on machines that have it, scaled to 70% of measured available RAM on smaller ones (CLI `--memory-budget 15GB` accepts size strings) |
+| `workers` | int | `0` | v0.6: worker override (0 = auto per stage from the hardware profile; CLI `--workers auto\|N`) |
+| `device` | str | `auto` | v0.6: compute device for optional GPU stages (`auto` \| `cpu` \| `cuda`) |
 
 ## `network`
 
@@ -89,6 +93,7 @@ datafactory init --path config/default.yaml
 | `enable_contradiction_check` | `true` | flags, never drops |
 | `languages_allowed` | `[]` | empty = all (script gate off) |
 | `min_relevance` | `0.03` | topic-overlap floor |
+| `gpu_minhash` | `false` | v0.6: opt-in GPU MinHash candidate generation; requires torch+CUDA **and** `hardware_mode: gpu\|hybrid`. Exact Jaccard verification always stays on the CPU, so acceptance semantics never change. Nothing is downloaded automatically (`pip install -e ".[gpu]"` installs torch deliberately). |
 
 ## `export`
 
@@ -112,6 +117,10 @@ datafactory init --path config/default.yaml
 | `model` | `""` |
 | `temperature` / `max_tokens` | `0.2` / `2048` |
 | `use_tool_calling` | `true` |
+| `timeout_seconds` | `60` | v0.6: per-call timeout; hanging models cancel |
+| `max_retries` | `2` | transient errors only (429/5xx/network), exponential backoff + jitter; 4xx fail fast |
+| `max_response_bytes` | `1000000` | oversized/malformed responses are rejected and the deterministic plan is used |
+| `cache_plans` | `true` | reuse refined plans, keyed by normalized request + taxonomy version |
 
 ## `monitor`
 

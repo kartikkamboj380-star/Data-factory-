@@ -15,7 +15,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .licensing import allows_derivatives
 from .records import (SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, Origin,
                       Record)
 from .util import now_iso
@@ -109,7 +108,11 @@ def validate_record(rec: Record) -> list[str]:
         issues.append("schema:empty_content")
     if rec.difficulty and rec.difficulty not in _DIFFICULTIES:
         issues.append("schema:bad_difficulty")
-    if rec.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+    # record schema 2.x OR the clean export schema 3.0 (dataset rows).
+    # Provenance-leak checking is done on the raw row keys (a Record's
+    # defaulted attributes cannot distinguish "absent" from "empty").
+    if (rec.schema_version not in SUPPORTED_SCHEMA_VERSIONS
+            and rec.schema_version != EXPORT_SCHEMA_VERSION):
         issues.append("schema:version_mismatch")
     if rec.verdict not in {"VERIFIED", "LIKELY", "UNCERTAIN", "INVALID",
                            "NOT_RUN", "NOT_CHECKED", "PENDING"}:

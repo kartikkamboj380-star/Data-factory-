@@ -312,3 +312,58 @@ After a successful export the orchestrator deletes `stages/raw` (unless
 `retention.keep_raw`) and `stages/extracted`/`cleaned`/`rejected` (unless
 `retention.keep_intermediate`). Verified stage + export are always kept. A
 disk-headroom check (`need ≈ 3 × target`) runs before collection starts.
+
+## 12. Structured plan layer (v0.6)
+
+`agent/planner.py` + `agent/plan_schema.py` form the understanding layer:
+
+1. **Normalize** — whitespace collapse, polite/first-person phrase stripping,
+   Devanagari word-by-word transliteration (`_HI_TRANSLIT`), script-based
+   instruction-language detection. The original request is preserved
+   verbatim in `original_request`.
+2. **Extract** — deterministic regexes/aliases produce every field with
+   evidence (`field_evidence[field] = {value, confidence, source, matched}`);
+   defaults are recorded as `assumptions`; genuinely ambiguous high-impact
+   gaps become `ambiguities` entries with a suggestion. Nothing is invented:
+   no region, license, or size the user never named.
+3. **Plan structure** — curated taxonomies (versioned `TAXONOMY_VERSION`)
+   give hierarchical subtopics (parent/children, difficulty, byte budget,
+   weight); `generate_subtopic_queries` produces deterministic, deduplicated,
+   quality-ranked query sets per subtopic (never the literal user sentence).
+4. **Providers & budgets** — one global raw-collection budget (target x
+   raw_factor, capped) split by explicit weights; registry providers filter
+   by language ecosystem; tiers order curated references first and package
+   registries last; search-driven providers receive the query plan.
+5. **Validate** — `validate_structured_plan` checks the versioned contract
+   (types, enums, subtopic/queries/budget shapes, planner meta). Violations
+   are logged, never fatal: dataset creation always works.
+6. **Optional refinement** — `chat_with_retry` (timeout, bounded retries,
+   size caps) lets a configured LLM adjust the plan through real tool calls;
+   the plan records `planner.mode`. Results are cached keyed by normalized
+   request + taxonomy version.
+
+## 13. Dataset/source separation (v0.6)
+
+`schemas.dataset_view()` / `schemas.source_view()` split the legacy combined
+export row. The dataset shards carry `DATASET_FIELDS` only;
+`has_provenance_leak` mechanically rejects provenance keys in dataset rows
+and is enforced by tests and by `datafactory validate`. `export_dataset`
+writes one provenance row per accepted record through `SourceJsonlWriter`
+in the same pass (never against the byte budget). After the writers close,
+`report.metrics.reconcile_provenance` recounts both files from disk: id-set
+equality, duplicate ids, orphans, missing provenance, malformed lines, and
+leaks — the result lands in `manifest["provenance"]` with checksums for both
+file sets. The export itself stays staging-dir + atomic-swap, so a crash
+never publishes a partial or destroys the previous export.
+
+## 14. Hardware & acceleration (v0.6)
+
+`hardware.py` detects CPU cores (respecting cgroup v2 `cpu.max`, cgroup v1
+cfs quota, and `sched_getaffinity`), RAM (with a 15 GiB budget target that
+scales down on smaller machines), disk, and NVIDIA GPUs (nvidia-smi). Modes:
+`auto` (hybrid when a GPU is detected, CPU otherwise — honestly), `cpu`,
+`gpu`, `hybrid`. `accel.py` is optional and lazily imported: `probe()` never
+downloads anything; `GpuMinHash` batch-generates signatures on GPU with an
+identical-contract CPU path; exact Jaccard verification always stays on the
+CPU so acceptance semantics cannot change. Without a device every GPU stage
+reports NOT_RUN — acceleration is never claimed without measurement.
