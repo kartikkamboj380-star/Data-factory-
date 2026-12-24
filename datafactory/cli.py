@@ -24,6 +24,15 @@ from .config import Config, load_config, save_config
 from .util import human_size
 
 
+def _add_planner_arg(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--planner", default=None,
+                    choices=["auto", "ai", "deterministic"],
+                    help="understanding backend: 'ai' = AI NLU primary "
+                         "(deterministic fallback recorded), 'deterministic' "
+                         "= rules only, 'auto' = AI when ai.enabled in "
+                         "config (default)")
+
+
 def _setup_logging(level: str) -> None:
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
@@ -86,13 +95,56 @@ def _build_config(args: argparse.Namespace) -> Config:
         overrides["difficulty"] = args.difficulty
     if getattr(args, "language", None) and not overrides.get("languages"):
         overrides["languages"] = args.language
+    if getattr(args, "planner", None):
+        overrides["planner_mode"] = args.planner
     if getattr(args, "log_level", None):
         overrides["log_level"] = args.log_level
     cfg = load_config(getattr(args, "config", None), overrides)
     cfg.hardware_mode = getattr(args, "hardware", None) or "auto"
-    cfg.max_ram_mb = getattr(args, "max_ram_mb", None) or 0
+    cfg.max_ram_mb = _parse_ram_budget(getattr(args, "max_ram_mb", None))
+    workers = getattr(args, "workers", None)
+    if workers and str(workers).lower() != "auto":
+        try:
+            cfg.workers = max(1, int(workers))
+        except ValueError as exc:
+            raise SystemExit(f"error: --workers expects auto|N: {exc}") from exc
+    batch = getattr(args, "batch_size", None)
+    if batch and str(batch).lower() != "auto":
+        try:
+            overrides.setdefault("collect", {})
+            cfg.collect.batch_size = max(1, int(batch))
+        except ValueError as exc:
+            raise SystemExit(f"error: --batch-size expects auto|N: {exc}") \
+                from exc
+    if getattr(args, "device", None):
+        cfg.device = args.device
     return cfg
 
+
+
+def _add_hardware_args(sp: argparse.ArgumentParser) -> None:
+    """Hardware/resource flags shared by create / plan / run (mission §5).
+
+    ``--hardware`` is the mode flag (auto|cpu|gpu|hybrid); ``--workers``,
+    ``--batch-size``, ``--memory-budget`` and ``--device`` are overrides.
+    The older ``--max-ram-mb`` spelling keeps working.
+    """
+    sp.add_argument("--hardware", "--mode", dest="hardware", default=None,
+                    choices=["auto", "cpu", "gpu", "hybrid"],
+                    help="hardware mode: auto (default) | cpu | gpu | "
+                         "hybrid (auto falls back to CPU honestly)")
+    sp.add_argument("--workers", default=None,
+                    help="'auto' or N: worker override (default: auto per "
+                         "stage from the hardware profile)")
+    sp.add_argument("--batch-size", default=None, dest="batch_size",
+                    help="'auto' or N: records per processing batch")
+    sp.add_argument("--memory-budget", "--max-ram-mb", dest="max_ram_mb",
+                    default=None,
+                    help="RAM working budget, e.g. '15GB' or MB number; "
+                         "default: 15 GiB target scaled to the machine")
+    sp.add_argument("--device", default=None,
+                    choices=["auto", "cpu", "cuda"],
+                    help="compute device for optional GPU stages")
 
 # ---------------------------------------------------------------- commands
 def cmd_init(args: argparse.Namespace) -> int:
@@ -115,6 +167,7 @@ def cmd_providers(args: argparse.Namespace) -> int:
 
 
 async def _run_job(cfg: Config, instruction: str, resume: bool) -> int:
+    from .agent.nlu.planner import PlanningClarificationNeeded
     from .agent.orchestrator import Orchestrator
     from .report.progress import ProgressReporter
 
@@ -123,6 +176,14 @@ async def _run_job(cfg: Config, instruction: str, resume: bool) -> int:
     reporter.start()
     try:
         result = await orch.run()
+    except PlanningClarificationNeeded as exc:
+        await reporter.stop()
+        await orch.close()
+        print("\nclarification needed before planning can proceed:")
+        print(f"  {exc.question}")
+        print("re-run with a more explicit instruction that names the "
+              "subject (the system does not guess it).")
+        return 2
     finally:
         await reporter.stop()
         await orch.close()
@@ -157,9 +218,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("error: empty instruction", file=sys.stderr)
         return 2
     from .agent.planner import build_plan
+    from .agent.nlu.planner import planner_mode_description
     print(f"DATA FACTORY v{__version__}")
     print(f"  instruction : {instruction}")
     print(f"  workdir     : {cfg.workdir}")
+    print(f"  planner     : {planner_mode_description(cfg)}")
     print(f"  target size : {build_plan(instruction, cfg).target_size}")
     try:
         return asyncio.run(_run_job(cfg, instruction, resume=False))
@@ -258,12 +321,43 @@ def cmd_plan(args: argparse.Namespace) -> int:
     from .agent.planner import build_plan
     from .hardware import HardwareProfile
     from .util import human_size
-    plan = build_plan(instruction, cfg)
+    outcome_dict = None
+    plan = None
+    use_ai = cfg.planner_mode != "deterministic" and (
+        cfg.ai.enabled or cfg.planner_mode == "ai")
+    if use_ai:
+        from .agent.nlu.planner import build_plan_auto
+        plan, outcome = asyncio.run(build_plan_auto(instruction, cfg))
+        outcome_dict = outcome.to_dict()
+        if plan is None:
+            if getattr(args, "json", False):
+                print(json.dumps({"needs_clarification": True,
+                                  "clarification_question":
+                                      outcome.clarification_question,
+                                  "nlu": outcome_dict},
+                                 indent=2, ensure_ascii=False))
+            else:
+                print("clarification needed before planning can proceed:")
+                print(f"  {outcome.clarification_question}")
+            return 3
+    else:
+        plan = build_plan(instruction, cfg)
     prof = HardwareProfile.detect(mode=cfg.hardware_mode,
                                   max_ram_mb=cfg.max_ram_mb)
     budget = prof.collection_budget(plan.target_bytes, cfg.workdir)
+    if getattr(args, "json", False):
+        structured = plan.structured()
+        if outcome_dict:
+            structured["nlu"] = outcome_dict
+        if not getattr(args, "show_queries", False):
+            for s in structured["subtopics"]:
+                s["queries"] = [f"<{len(s['queries'])} queries>"]
+        print(json.dumps(structured, indent=2, ensure_ascii=False,
+                         default=str))
+        return 0
     print(json.dumps({
         "instruction": instruction,
+        "planner": outcome_dict or {"mode": "deterministic"},
         "dataset_name": plan.dataset_name,
         "topic_label": plan.topic_label,
         "dataset_type": plan.dataset_type,
@@ -299,13 +393,37 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Print the hardware/resource report (CPU, RAM, disk, GPU, tuning)."""
+    from .accel import describe_for_report
     from .hardware import HardwareProfile, format_hardware_report
-    prof = HardwareProfile.detect(mode=args.mode,
-                                  max_ram_mb=args.max_ram_mb or 0)
+    prof = HardwareProfile.detect(mode=getattr(args, "hardware", None)
+                                  or getattr(args, "mode", None) or "auto",
+                                  max_ram_mb=_parse_ram_budget(
+                                      getattr(args, "max_ram_mb", None)))
     print(format_hardware_report(prof))
+    print("  gpu accel        : "
+          f"{describe_for_report()['gpu_acceleration']}")
     if args.json:
-        print(json.dumps(prof.to_dict(), indent=2, ensure_ascii=False))
+        print(json.dumps({**prof.to_dict(),
+                          "gpu_acceleration": describe_for_report()},
+                         indent=2, ensure_ascii=False))
     return 0
+
+
+def _parse_ram_budget(value: object) -> int:
+    """MB int from '--memory-budget 15GB' / '--max-ram-mb 4096'."""
+    if value in (None, "", 0, "0"):
+        return 0
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    try:
+        from .util import parse_size
+        return int(parse_size(text) / 1_000_000)  # bytes -> MB
+    except ValueError as exc:
+        raise SystemExit(f"error: cannot parse --memory-budget {text!r}: "
+                         f"{exc}") from exc
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
@@ -327,30 +445,92 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
-    """Validate a JSONL dataset against the record schemas (independent)."""
-    from .records import record_from_json
-    from .schemas import SCHEMA_VERSION, validate_export_set
+    """Validate a JSONL file against the v0.6 contracts (independent).
+
+    Detects the file kind from its rows: clean dataset rows (schema 3.0),
+    the provenance sidecar (``sources`` rows), fine-tuning adapter rows, or
+    legacy combined rows (schema 2.x).  Clean dataset rows additionally get
+    the provenance-leak check — the separation contract, verified per row.
+    """
+    from .records import Record
+    from .schemas import (EXPORT_SCHEMA_VERSION, SCHEMA_VERSION,
+                          validate_dataset_row, validate_record)
     path = Path(args.input)
     if not path.exists():
         print(f"error: {path} does not exist", file=sys.stderr)
         return 2
-    records = []
+    kinds = {"dataset": 0, "source": 0, "adapter": 0, "legacy": 0}
     malformed = 0
+    issue_counts: dict[str, int] = {}
+    ids: list[str] = []
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for i, line in enumerate(fh, 1):
             line = line.strip()
             if not line:
                 continue
             try:
-                records.append(record_from_json(line))
+                row = json.loads(line)
             except json.JSONDecodeError:
                 malformed += 1
                 if malformed <= 5:
                     print(f"  malformed JSON on line {i}")
-    summary = validate_export_set(records)
-    summary["file"] = str(path)
-    summary["malformed_lines"] = malformed
-    summary["schema_version"] = SCHEMA_VERSION
+                continue
+            issues: list[str] = []
+            if isinstance(row, dict) and "sources" in row \
+                    and "dataset_schema_version" in row:
+                kinds["source"] += 1
+                ids.append(row.get("id", ""))
+                if not row.get("id"):
+                    issues.append("source:missing_id")
+                if not isinstance(row.get("sources"), list):
+                    issues.append("source:sources_not_a_list")
+                if row.get("license_status") not in ("declared", "unknown"):
+                    issues.append("source:bad_license_status")
+                if not row.get("verdict"):
+                    issues.append("source:missing_verdict")
+            elif isinstance(row, dict) and "record_type" not in row \
+                    and ("messages" in row or "instruction" in row):
+                kinds["adapter"] += 1
+                if not row.get("messages") and not row.get("instruction"):
+                    issues.append("adapter:empty_content")
+            elif isinstance(row, dict) and row.get("schema_version") == \
+                    EXPORT_SCHEMA_VERSION:
+                kinds["dataset"] += 1
+                ids.append(row.get("id", ""))
+                issues += validate_dataset_row(row)
+                rec = Record.from_dict(row)
+                rec.schema_version = EXPORT_SCHEMA_VERSION
+                issues += [x for x in validate_record(rec)
+                           if not x.startswith("dataset:")]
+            else:
+                kinds["legacy"] += 1
+                try:
+                    rec = Record.from_dict(row)
+                except TypeError:
+                    issues.append("legacy:unknown_fields")
+                    rec = Record()
+                issues += validate_record(rec)
+                ids.append(getattr(rec, "id", ""))
+            for issue in issues:
+                issue_counts[issue] = issue_counts.get(issue, 0) + 1
+    dupes = [i for i in set(ids) if ids.count(i) > 1 and i]
+    total = sum(kinds.values())
+    summary = {
+        "file": str(path),
+        "file_kind": (max(kinds, key=kinds.get) if total else "empty"),
+        "rows": kinds,
+        "records": total,
+        "unique_ids": len(set(i for i in ids if i)),
+        "duplicate_ids": dupes[:10],
+        "invalid_rows": sum(1 for _ in issue_counts),
+        "issues": issue_counts,
+        "valid": not issue_counts and not dupes,
+        "malformed_lines": malformed,
+        "record_schema_version": SCHEMA_VERSION,
+        "dataset_schema_version": EXPORT_SCHEMA_VERSION,
+        "note": "dataset rows carry training content only; provenance "
+                "belongs in source-*.jsonl (leak-checked per row)",
+    }
     strict_fail = args.strict and (not summary["valid"] or malformed)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     if strict_fail:
@@ -456,11 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="difficulty focus")
     sp.add_argument("--quality", default=None,
                     choices=["fast", "balanced", "strict"])
-    sp.add_argument("--hardware", default="auto",
-                    choices=["auto", "cpu", "gpu"],
-                    help="hardware mode (auto falls back to CPU honestly)")
-    sp.add_argument("--max-ram-mb", type=int, default=None,
-                    dest="max_ram_mb")
+    _add_hardware_args(sp)
     sp.add_argument("--provider", action="append", dest="provider",
                     help="force provider(s), repeatable")
     sp.add_argument("--format", action="append",
@@ -481,8 +657,9 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     sp.set_defaults(func=cmd_create)
 
-    sp = sub.add_parser("plan", help="dry-run: show the plan and resource "
-                        "estimate without collecting")
+    sp = sub.add_parser("plan", help="dry-run: show the structured plan and "
+                        "resource estimate without collecting")
+    _add_planner_arg(sp)
     sp.add_argument("instruction", nargs="*", help="dataset instruction")
     sp.add_argument("--topic", default=None)
     sp.add_argument("--target-size", default=None, dest="target_size")
@@ -493,17 +670,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--record-types", default=None, dest="record_types")
     sp.add_argument("--difficulty", default=None)
     sp.add_argument("--language", default=None)
+    _add_hardware_args(sp)
+    sp.add_argument("--json", action="store_true", dest="json",
+                    help="print the versioned structured plan (JSON)")
+    sp.add_argument("--show-queries", action="store_true",
+                    dest="show_queries", help="include per-subtopic queries")
     sp.set_defaults(func=cmd_plan)
 
     sp = sub.add_parser("doctor", help="hardware/resource report")
-    sp.add_argument("--mode", default="auto",
-                    choices=["auto", "cpu", "gpu"])
+    sp.add_argument("--mode", "--hardware", dest="hardware", default="auto",
+                    choices=["auto", "cpu", "gpu", "hybrid"])
     sp.add_argument("--max-ram-mb", type=int, default=None,
                     dest="max_ram_mb")
     sp.add_argument("--json", action="store_true", dest="json")
     sp.set_defaults(func=cmd_doctor)
 
     sp = sub.add_parser("run", help="start a dataset creation job")
+    _add_planner_arg(sp)
     sp.add_argument("instruction", nargs="+", help="dataset instruction")
     sp.add_argument("--target-size", default=None,
                     help="e.g. '10 GB', '500 MB' (overrides instruction)")
@@ -534,11 +717,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--adapter", default=None,
                     choices=["chat", "instruction_io"],
                     help="fine-tuning export adapter (default: canonical)")
-    sp.add_argument("--hardware", default=None,
-                    choices=["auto", "cpu", "gpu"],
-                    help="hardware mode")
-    sp.add_argument("--max-ram-mb", type=int, default=None,
-                    dest="max_ram_mb")
+    _add_hardware_args(sp)
     sp.add_argument("--include-unknown-license", action="store_true",
                     help="keep records with unknown licenses (internal use; "
                          "they are marked redistributable=false)")

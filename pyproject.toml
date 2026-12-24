@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datafactory"
-version = "0.5.0"
+version = "0.7.0"
 description = "DATA FACTORY - Autonomous AI Dataset Creation Agent"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,7 @@ web = ["trafilatura>=1.8"]
 datatrove = ["datatrove>=0.2"]
 duckdb = ["duckdb>=1.0"]
 langdetect = ["langdetect>=1.0.9"]
+gpu = ["torch>=2.2"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.4", "mypy", "bandit"]
 
 [project.scripts]

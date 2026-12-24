@@ -119,6 +119,13 @@ class QualityConfig:
     # as a separate legacy-data stream.  Only meaningful when
     # stale_content_exclude is True.
     include_legacy_python2: bool = False
+    # Optional GPU near-duplicate candidate generation (mission §4).  OFF by
+    # default: the CPU path is the measured, verified default.  When True
+    # AND torch+CUDA are present AND mode is gpu/hybrid, batch signature
+    # generation runs on the GPU while exact Jaccard verification stays on
+    # the CPU — acceptance semantics never change.  Requires the 'gpu'
+    # extra; nothing is downloaded automatically.
+    gpu_minhash: bool = False
 
 
 @dataclass
@@ -154,6 +161,13 @@ class LLMConfig:
     temperature: float = 0.2
     max_tokens: int = 2048
     use_tool_calling: bool = True
+    # v0.6 hardening (mission §1A.B): bounded, cancellable, size-limited
+    timeout_seconds: float = 60.0
+    max_retries: int = 2                 # transient network errors only
+    max_response_bytes: int = 1_000_000  # huge/malformed responses rejected
+    cache_plans: bool = True             # reuse refined plans keyed by
+    # normalized request + planner/taxonomy version (safe: keys include
+    # taxonomy_version, so taxonomy changes invalidate the cache)
 
 
 @dataclass
@@ -161,6 +175,38 @@ class MonitorConfig:
     progress_interval_seconds: float = 5.0
     sample_interval_seconds: float = 2.0
     write_jsonl_log: bool = True
+
+
+@dataclass
+class AIConfig:
+    """AI-powered NLU planner (mission: AI-first understanding).
+
+    The provider and model are user configuration: ``openai_compat`` covers
+    any OpenAI-compatible API (OpenAI, vLLM, LM Studio, llama.cpp server,
+    Together, Groq, OpenRouter, ...), ``ollama`` covers compatible local
+    models, ``anthropic`` the Anthropic Messages API.
+
+    Honesty rules: when ``enabled`` is false, or the provider is not
+    configured/reachable, the deterministic planner is used and the fallback
+    is RECORDED in the plan + manifest — the system never claims AI
+    understanding happened when it did not.  An AI response that fails the
+    strict JSON schema never reaches the execution engine.
+    """
+    enabled: bool = False
+    provider: str = "openai_compat"       # openai_compat | ollama | anthropic
+    model: str = ""                       # user-configured model name
+    base_url: str = ""                    # provider default when empty
+    api_key_env: str = "DATAFACTORY_API_KEY"
+    timeout_seconds: float = 45.0
+    max_retries: int = 2
+    max_tokens: int = 1200
+    temperature: float = 0.1
+    min_confidence: float = 0.5
+    cache: bool = True
+    prompt_version: str = "2026.12"
+
+    def to_nlu(self) -> "AIConfig":
+        return self
 
 
 @dataclass
@@ -184,10 +230,22 @@ class Config:
     record_types: list[str] = field(default_factory=list)
     # difficulty focus: beginner|intermediate|advanced|expert|mixed|""
     difficulty: str = ""
-    # hardware mode: auto | cpu | gpu (auto falls back to CPU honestly)
+    # hardware mode: auto | cpu | gpu | hybrid (auto falls back to CPU
+    # honestly; hybrid allows CPU+GPU stages to share work where measured)
     hardware_mode: str = "auto"
-    # RAM cap in MB (0 = use measured available-RAM bounds)
+    # planner mode (v0.7): auto uses the AI NLU planner when it is enabled
+    # AND a provider is configured AND reachable; otherwise the deterministic
+    # planner runs and the fallback reason is recorded.  "ai" forces the AI
+    # planner (clear error when unavailable); "deterministic" never calls a
+    # model.  CLI: --planner auto|ai|deterministic
+    planner_mode: str = "auto"
+    # RAM cap in MB (0 = the auto budget: 15 GiB target on big machines,
+    # scaled down to 70% of measured available RAM on smaller systems)
     max_ram_mb: int = 0
+    # worker override (0 = auto per stage from the hardware profile)
+    workers: int = 0
+    # compute device for optional GPU stages: auto | cpu | cuda
+    device: str = "auto"
 
     network: NetworkConfig = field(default_factory=NetworkConfig)
     crawl: CrawlConfig = field(default_factory=CrawlConfig)
@@ -196,6 +254,7 @@ class Config:
     quality: QualityConfig = field(default_factory=QualityConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
+    ai: AIConfig = field(default_factory=AIConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
     # providers enabled for this run (empty = auto from plan)

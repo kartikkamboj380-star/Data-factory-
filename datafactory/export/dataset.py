@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from typing import Any
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -22,7 +23,7 @@ from ..util import sha256_text
 from .hf import SplitWriter
 from .quarantine import ReasonReport
 from .splits import group_key, split_for
-from .writers import ShardWriter, _public_fields
+from .writers import ShardWriter, SourceJsonlWriter, _public_fields
 
 # share of the byte budget offered to curated reference records first
 CURATED_SHARE = 0.6
@@ -36,7 +37,11 @@ class ExportOutcome:
     exported: int = 0
     quarantined: int = 0
     budget_skipped: int = 0
+    source_written: int = 0
     reasons: ReasonReport = field(default_factory=ReasonReport)
+    # bounded per-row audit of export-stage quarantines (id + reasons), so
+    # quarantine.jsonl covers every considered-but-not-exported record
+    quarantined_rows: list[dict[str, Any]] = field(default_factory=list)
     attributions: dict[str, tuple[str, int]] = field(default_factory=dict)
     providers: Counter = field(default_factory=Counter)
     licenses: Counter = field(default_factory=Counter)
@@ -48,10 +53,21 @@ class ExportOutcome:
     verdicts: Counter = field(default_factory=Counter)
     splits: Counter = field(default_factory=Counter)
 
+    QUARANTINED_ROW_CAP = 5000
+
     def quarantine(self, rec: Record, reasons: list[str]) -> None:
         self.quarantined += 1
         for reason in reasons:
             self.reasons.add(reason, rec)
+        if len(self.quarantined_rows) < self.QUARANTINED_ROW_CAP:
+            self.quarantined_rows.append({
+                "id": rec.id,
+                "record_type": rec.record_type,
+                "topic": (rec.topic or "")[:120],
+                "verdict": rec.verdict,
+                "reason_codes": list(reasons),
+                "origin": rec.origin,
+            })
 
     def distributions(self, top: int = 30) -> dict[str, dict[str, int]]:
         tables = {
@@ -151,11 +167,17 @@ def export_dataset(records: Callable[[], Iterable[Record]],
                    budget: int | None = None, adapter: str = "",
                    split_ratios: list[float] | None = None,
                    split_seed: int = 0,
-                   split_writer: SplitWriter | None = None) -> ExportOutcome:
+                   split_writer: SplitWriter | None = None,
+                   source_writer: SourceJsonlWriter | None = None,
+                   split_ids: dict[str, list[str]] | None = None
+                   ) -> ExportOutcome:
     """Write the accepted records of ``records()`` through ``writers``.
 
     ``budget`` is a hard cap in bytes of the primary (first) format; None
     exports everything accepted.  ``records`` is called once per pass.
+    ``source_writer`` receives one provenance row per exported record —
+    it is never counted against the byte budget.  ``split_ids`` (when given)
+    collects the per-record train/validation/test assignment for splits.json.
     """
     primary = writers[0]
     chosen = None
@@ -179,9 +201,14 @@ def export_dataset(records: Callable[[], Iterable[Record]],
         written_bytes += primary.write(rec, view)
         for writer in writers[1:]:
             writer.write(rec, view)
+        if source_writer is not None:
+            source_writer.write(rec)
+            outcome.source_written += 1
         split = split_for(rec, split_ratios or [1.0], split_seed)
         if split_writer is not None:
             split_writer.write(split, view)
+        if split_ids is not None:
+            split_ids.setdefault(split, []).append(rec.id)
         outcome.exported += 1
         outcome.splits[split] += 1
         outcome.providers[rec.source_provider or "unknown"] += 1

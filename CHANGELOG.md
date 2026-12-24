@@ -1,5 +1,137 @@
 # Changelog
 
+## v0.7.0 (2026-12-23) — AI-powered NLU (AI primary, deterministic recorded fallback)
+
+### Added
+* `datafactory/agent/nlu/` — the AI NLU module: provider adapters
+  (`openai_compat`, `ollama`, `anthropic`; injectable transport), the strict
+  NLU JSON contract (`NLU_JSON_SCHEMA`, `validate_nlu_json` with all
+  violations recorded), `extract_json` (fence/prose tolerant) and
+  `AIPlanner` (`planner_mode: auto|ai|deterministic`, clarification path,
+  response cache, honest fallback recording).
+* `build_plan_auto` — the single honest planning entry point used by the
+  CLI and the orchestrator; `PlanningClarificationNeeded` surfaces a
+  clarification question verbatim and produces no plan.
+* CLI `--planner auto|ai|deterministic` on `run` and `plan`;
+  `plan --json` includes the `nlu` outcome block (mode, provider, model,
+  confidence, fallback reason); `run` prints which planner will be used.
+* `probe_provider` — a real tiny completion round-trip is the only
+  availability proof; configuration alone never counts as a working model.
+* 132-instruction evaluation corpus (`tests/test_nlu_corpus.py`,
+  `benchmarks/bench_nlu.py` → `benchmarks/results/nlu-corpus.json`):
+  English / Hindi (Devanagari) / romanized Hinglish / spelling variants /
+  ambiguous requests. Deterministic-layer result: intent accuracy **1.000**
+  (111 intent-bearing cases), field accuracy **1.000** (320 checks),
+  0 crashes, 9/9 categories at 1.000.
+* Deterministic hardening: whole-word spelling correction with disclosure
+  (`pyton`→`python`, `beginers`→`beginners`, …), difficulty synonyms and
+  ranges (`fundamentals`, `novice`, `beginners then advanced`),
+  Hinglish romanization (`mujhe … chahiye`, `banao`, `sawal jawab`), "C
+  plus plus"/"C sharp" language aliases, "go programming" disambiguation,
+  ML taxonomy, history/polity domain, MCQ/trivia/FAQ record types, coding
+  problems/solutions phrasing, "high quality" → strict profile (disclosed),
+  subject-word priority over record-shape words, record-type priority
+  (explicit spec > coding phrase > enumeration > noun scan).
+* Docs: `docs/nlu.md` (architecture, JSON contract, honesty contract,
+  configuration, honest model statement), configuration.md `ai` section.
+
+### Honesty (explicit)
+* No LLM API key and no downloadable local model weights exist in this
+  development environment, so **no real model was exercised**. The AI
+  provider path is verified end-to-end against real local HTTP servers
+  speaking the actual OpenAI wire format (`tests/test_nlu_e2e_http.py`) and
+  through the full httpx client stack (`tests/test_nlu_providers.py`).
+  The corpus metrics above measure the deterministic layer — which is
+  exactly what runs when no provider is reachable — plus scripted
+  mapping-layer tests; nothing claims real-model accuracy.
+* `planner_meta.mode == "ai"` only after a real completion + strict schema
+  validation; every deterministic fallback records `fallback_reason`;
+  invalid AI JSON never reaches the engine; ambiguous requests are flagged
+  (`missing_topic`) or clarified, never invented.
+
+## v0.6.0 (2026-12-23)
+
+Final upgrade mission: structured planner, dataset/source separation,
+hardware-aware resources. Tested on one machine (2 vCPU, 3.9 GB RAM, no GPU,
+Python 3.11.2); 522 tests pass.
+
+### Added
+
+- **Versioned structured plan contract** (`agent/plan_schema.py`, plan
+  version 1): intent, topic, domain, hierarchical subtopics with budgets and
+  deterministic query plans, difficulty (ranges!), region, audience, purpose,
+  record types, formats, providers with rationale + tiers, trusted-source
+  policy, ambiguities, disclosed assumptions, per-field evidence with
+  confidence, planner meta (mode/taxonomy version). Schema-validated on every
+  plan; migration path for older persisted plans. `datafactory plan --json`
+  prints it; `--show-queries` includes per-subtopic queries.
+- **Planner extraction fixes** (all mission examples): "I want a Python
+  dataset." no longer yields topic "I want Python"; "an advanced C++
+  programming dataset" extracts difficulty; "beginner-to-expert" expands to
+  the full level list; "coding questions and answers" maps to `coding_qa`
+  record types while keeping the programming dataset type; "for AI training"
+  extracts purpose; "in jsonl and csv" extracts formats; "for beginners"
+  extracts audience; negative constraints ("without marketing pages") are
+  preserved. Hindi/Devanagari requests transliterate word-by-word (a Hindi
+  request still plans a Python dataset) and record the instruction language
+  separately from the dataset's programming language. Measured 0.43 ms
+  median / 0.70 ms p95 per request, fully offline.
+- **Separate provenance file (non-negotiable contract)**: exports now write
+  `data-*.jsonl` (clean training rows, schema **3.0**, zero provenance
+  fields) plus `source-*.jsonl` (provider, URL, license + family, retrieval
+  timestamp, http status, corroboration sources, full quality evidence,
+  duplicate_of, pipeline version, synthetic marking). Export layout adds
+  `splits.json` (per-record split ids), `quarantine.jsonl` (rejected rows
+  with reason codes), `README.md` dataset card, and `report.md` inside the
+  export dir. `manifest["provenance"]` reconciles dataset<->source id sets,
+  counts, malformed lines and provenance leaks, with checksums for both file
+  sets (`reconcile_provenance`).
+- **Hardware awareness**: cgroup v2/v1 CPU-quota + sched-affinity detection
+  (`usable_cores`), per-stage worker recommendations (`workers_for`), RAM
+  budget with a 15 GiB target that auto-scales down on smaller machines,
+  `auto|cpu|gpu|hybrid` hardware modes. CLI: `--hardware/--mode`,
+  `--workers auto|N`, `--batch-size auto|N`, `--memory-budget 15GB`,
+  `--device auto|cpu|cuda`.
+- **Optional GPU acceleration** (`accel.py`): lazy torch probe (never
+  downloads), GPU-batched MinHash signature generation and exact-Jaccard
+  verification with an identical-semantics CPU fallback; opt-in via
+  `quality.gpu_minhash`; honest NOT_RUN reporting without a device.
+- **LLM hardening**: timeout + bounded retries with exponential backoff and
+  jitter (permanent 4xx fail fast), response-size caps, tool-argument size
+  limits, plan-refinement cache keyed by normalized request + taxonomy
+  version, planner mode recording (`deterministic|llm_assisted|hybrid`).
+- **Atomic writes**: `util.atomic_write_json/text` for manifest, metrics,
+  effective config, plan cache, splits.json.
+- New docs: `docs/data_schema.md`, `docs/evaluation.md`,
+  `docs/providers.md`, `docs/troubleshooting.md`, `CONTRIBUTING.md`;
+  `benchmarks/bench_planner.py`.
+
+### Changed
+
+- **BREAKING (export schema)**: exported dataset rows no longer contain
+  `source_url`, `source_provider`, `source{}`, `quality{}`, `verdict`,
+  `license` etc. — everything moved to `source-*.jsonl` (join by `id`).
+  CSV/Parquet/HF dataset rows are clean too and keep stable ids. Schema
+  version 2.1 → 3.0; `schemas.export_view()` still provides the legacy
+  combined view. Adapter `meta` keeps identity/task labels only.
+- `Metrics.reconcile_export` counts `data-*.jsonl` only (the sidecar is
+  reconciled separately). `benchmarks/bench_e2e.py` counts dataset shards
+  only, so before/after byte comparisons stay honest.
+- A difficulty RANGE (e.g. "beginner-to-expert") no longer force-labels
+  every record; single-level focus behavior is unchanged.
+- `--max-ram-mb` now also accepts size strings ("15GB"); `--hardware` gains
+  `hybrid` and the `--mode` alias.
+
+### Measured (identical 4000-doc corpus, 3-repeat median, same machine)
+
+- main 16ee1e8: 38.578 s wall, 7268 records, peak RSS 189.9 MB
+- v0.6: 39.318 s wall, 7268 records (identical — no quality change), peak
+  RSS 184.2 MB; dataset bytes 33.4 MB → 18.9 MB because provenance moved to
+  the sidecar (43% of row bytes were provenance). Wall-time delta is within
+  run-to-run variance on this 2-CPU sandbox; the separation is the intended
+  change. Planner latency 0.43 ms median. No GPU hardware available — no
+  GPU speedup is claimed.
+
 ## v0.5.0 (2026-12-22)
 
 Integration of PR #6 (speed/stale-content pass) and PR #7 (reference

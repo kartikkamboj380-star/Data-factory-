@@ -35,6 +35,11 @@ datafactory init --path config/default.yaml
 | `quality_profile` | str | `balanced` | `strict` / `balanced` / `fast` export gate |
 | `languages` | str | `""` | natural-language scope, e.g. `hi,en` (script gate); empty = named in the request, else English for an English request; `any` = every language |
 | `region` | str | `""` | regional context, e.g. `IN` for India-focused datasets |
+| `hardware_mode` | str | `auto` | v0.6: `auto` \| `cpu` \| `gpu` \| `hybrid` — auto uses GPU-capable stages only when a GPU is actually detected; requested-but-missing GPU falls back to CPU honestly |
+| `max_ram_mb` | int | `0` | RAM working budget; 0 = auto: **15 GiB target** on machines that have it, scaled to 70% of measured available RAM on smaller ones (CLI `--memory-budget 15GB` accepts size strings) |
+| `workers` | int | `0` | v0.6: worker override (0 = auto per stage from the hardware profile; CLI `--workers auto\|N`) |
+| `device` | str | `auto` | v0.6: compute device for optional GPU stages (`auto` \| `cpu` \| `cuda`) |
+| `planner_mode` | str | `auto` | v0.7: `auto` (AI when `ai.enabled`, else deterministic) \| `ai` (AI primary, deterministic fallback **recorded**) \| `deterministic` (rules only; AI never called). CLI `--planner`. |
 
 ## `network`
 
@@ -89,6 +94,7 @@ datafactory init --path config/default.yaml
 | `enable_contradiction_check` | `true` | flags, never drops |
 | `languages_allowed` | `[]` | empty = all (script gate off) |
 | `min_relevance` | `0.03` | topic-overlap floor |
+| `gpu_minhash` | `false` | v0.6: opt-in GPU MinHash candidate generation; requires torch+CUDA **and** `hardware_mode: gpu\|hybrid`. Exact Jaccard verification always stays on the CPU, so acceptance semantics never change. Nothing is downloaded automatically (`pip install -e ".[gpu]"` installs torch deliberately). |
 
 ## `export`
 
@@ -101,6 +107,47 @@ datafactory init --path config/default.yaml
 | `hf_compatible` | `true` |
 | `checksums` | `true` |
 
+## `ai` (optional — AI-powered NLU planner, v0.7)
+
+Makes an AI model the **primary** understanding system; the deterministic
+rule planner is the **recorded fallback** (see docs/nlu.md for the honesty
+contract). Nothing here is required for basic dataset creation.
+
+| key | type | default | notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | false → deterministic planner with the reason recorded in planner_meta |
+| `provider` | str | `openai_compat` | `openai_compat` (OpenAI, vLLM, LM Studio, llama.cpp server, Together, Groq, OpenRouter…) \| `ollama` \| `anthropic` |
+| `model` | str | `""` | required when enabled, e.g. `gpt-4o-mini` or `qwen2.5:14b` (ollama) |
+| `base_url` | str | `""` | empty = provider default; point at your own vLLM/LM Studio endpoint |
+| `api_key_env` | str | `DATAFACTORY_API_KEY` | env var holding the key (openai_compat/anthropic) |
+| `timeout_seconds` | float | `45` | per-request timeout |
+| `max_retries` | int | `2` | bounded retries with exponential backoff + jitter (transient errors only) |
+| `max_tokens` | int | `1200` | completion budget |
+| `temperature` | float | `0.1` | low = deterministic-ish extraction |
+| `min_confidence` | float | `0.5` | below this the AI understanding is rejected → recorded deterministic fallback |
+| `cache` | bool | `true` | responses cached in `<workdir>/nlu_cache.json` (atomic writes, bounded, keyed by request+provider+model+prompt+schema version) |
+| `prompt_version` | str | `"2026.12"` | changing it invalidates cached responses |
+
+```yaml
+# local model, zero data egress (Ollama):
+ai:
+  enabled: true
+  provider: ollama
+  model: qwen2.5:14b
+# any OpenAI-compatible local server (vLLM / LM Studio / llama.cpp):
+ai:
+  enabled: true
+  provider: openai_compat
+  model: meta-llama/Llama-3.1-8B-Instruct
+  base_url: http://127.0.0.1:8000/v1
+```
+
+Honesty: `planner_meta.mode` is `"ai"` only after a real completion +
+strict JSON validation; every fallback carries `fallback_reason`; a model
+answer failing the schema never reaches the engine; clarification
+questions (`needs_clarification`) abort planning with the question instead
+of a guessed subject.
+
 ## `llm` (optional)
 
 | key | default |
@@ -112,6 +159,10 @@ datafactory init --path config/default.yaml
 | `model` | `""` |
 | `temperature` / `max_tokens` | `0.2` / `2048` |
 | `use_tool_calling` | `true` |
+| `timeout_seconds` | `60` | v0.6: per-call timeout; hanging models cancel |
+| `max_retries` | `2` | transient errors only (429/5xx/network), exponential backoff + jitter; 4xx fail fast |
+| `max_response_bytes` | `1000000` | oversized/malformed responses are rejected and the deterministic plan is used |
+| `cache_plans` | `true` | reuse refined plans, keyed by normalized request + taxonomy version |
 
 ## `monitor`
 
@@ -165,6 +216,10 @@ export DATAFACTORY_WORKDIR=data
 export DATAFACTORY_TARGET_SIZE="10 GB"
 export DATAFACTORY_NETWORK__PER_HOST_RPS=4
 export DATAFACTORY_NETWORK__RESPECT_ROBOTS=true
+export DATAFACTORY_PLANNER_MODE=ai
+export DATAFACTORY_AI__ENABLED=true
+export DATAFACTORY_AI__PROVIDER=ollama
+export DATAFACTORY_AI__MODEL=qwen2.5:14b
 export DATAFACTORY_EXPORT__FORMATS="jsonl,parquet"
 ```
 

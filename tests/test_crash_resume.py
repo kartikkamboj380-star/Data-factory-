@@ -96,10 +96,14 @@ def _run(args: list[str], kill_after: int = 0,
 
 
 def _exported_urls(workdir: Path) -> list[str]:
+    """Provenance URLs from the source sidecar (dataset rows carry none)."""
     urls = []
-    for part in sorted(workdir.glob("export/*/data-*.jsonl")):
+    for part in sorted(workdir.glob("export/*/source-*.jsonl")):
         with open(part, encoding="utf-8") as fh:
-            urls.extend(json.loads(line)["source_url"] for line in fh)
+            for line in fh:
+                sources = json.loads(line).get("sources") or []
+                if sources:
+                    urls.append(sources[0]["url"])
     return sorted(urls)
 
 

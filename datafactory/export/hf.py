@@ -28,8 +28,7 @@ log = logging.getLogger("datafactory.hf")
 
 _ROW_COLUMNS = ("id", "record_type", "schema_version", "text", "prompt",
                 "content", "title", "topic", "subtopic", "language",
-                "difficulty", "region", "license", "source_url",
-                "source_provider", "source_id", "collected_at", "verdict")
+                "difficulty", "region", "origin", "created_at")
 # Hub license identifiers for SPDX ids (others are declared as "other")
 _HUB_LICENSES = {
     "mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause",
@@ -42,7 +41,13 @@ _HUB_LICENSES = {
 
 
 def hf_row(view: dict[str, Any]) -> dict[str, Any]:
-    """Flatten an export view (canonical or adapter) to a stable schema."""
+    """Flatten a CLEAN export view (dataset or adapter) to a stable schema.
+
+    v0.6: data rows carry training content and task labels only.  License
+    and attribution live in the dataset card (YAML front matter) and
+    ATTRIBUTIONS.tsv — the HF-conventional places — and every row keeps its
+    stable ``id`` to join back to ``source.jsonl`` in the parent export dir.
+    """
     if "messages" in view or "output" in view and "record_type" not in view:
         row = {k: view[k] for k in ("messages", "instruction", "input",
                                     "output") if k in view}
@@ -50,9 +55,7 @@ def hf_row(view: dict[str, Any]) -> dict[str, Any]:
                                  sort_keys=True)
         return row
     row = {k: str(view.get(k) or "") for k in _ROW_COLUMNS}
-    row["redistributable"] = bool(
-        view.get("trust", {}).get("license", {}).get("redistributable"))
-    for key in ("fields", "trust"):
+    for key in ("fields",):
         row[key] = json.dumps(view.get(key) or {}, ensure_ascii=False,
                               sort_keys=True)
     return row
