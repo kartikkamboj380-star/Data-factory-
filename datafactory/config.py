@@ -178,6 +178,38 @@ class MonitorConfig:
 
 
 @dataclass
+class AIConfig:
+    """AI-powered NLU planner (mission: AI-first understanding).
+
+    The provider and model are user configuration: ``openai_compat`` covers
+    any OpenAI-compatible API (OpenAI, vLLM, LM Studio, llama.cpp server,
+    Together, Groq, OpenRouter, ...), ``ollama`` covers compatible local
+    models, ``anthropic`` the Anthropic Messages API.
+
+    Honesty rules: when ``enabled`` is false, or the provider is not
+    configured/reachable, the deterministic planner is used and the fallback
+    is RECORDED in the plan + manifest — the system never claims AI
+    understanding happened when it did not.  An AI response that fails the
+    strict JSON schema never reaches the execution engine.
+    """
+    enabled: bool = False
+    provider: str = "openai_compat"       # openai_compat | ollama | anthropic
+    model: str = ""                       # user-configured model name
+    base_url: str = ""                    # provider default when empty
+    api_key_env: str = "DATAFACTORY_API_KEY"
+    timeout_seconds: float = 45.0
+    max_retries: int = 2
+    max_tokens: int = 1200
+    temperature: float = 0.1
+    min_confidence: float = 0.5
+    cache: bool = True
+    prompt_version: str = "2026.12"
+
+    def to_nlu(self) -> "AIConfig":
+        return self
+
+
+@dataclass
 class Config:
     workdir: str = "workdir"
     dataset_name: str = "dataset"
@@ -201,6 +233,12 @@ class Config:
     # hardware mode: auto | cpu | gpu | hybrid (auto falls back to CPU
     # honestly; hybrid allows CPU+GPU stages to share work where measured)
     hardware_mode: str = "auto"
+    # planner mode (v0.7): auto uses the AI NLU planner when it is enabled
+    # AND a provider is configured AND reachable; otherwise the deterministic
+    # planner runs and the fallback reason is recorded.  "ai" forces the AI
+    # planner (clear error when unavailable); "deterministic" never calls a
+    # model.  CLI: --planner auto|ai|deterministic
+    planner_mode: str = "auto"
     # RAM cap in MB (0 = the auto budget: 15 GiB target on big machines,
     # scaled down to 70% of measured available RAM on smaller systems)
     max_ram_mb: int = 0
@@ -216,6 +254,7 @@ class Config:
     quality: QualityConfig = field(default_factory=QualityConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
+    ai: AIConfig = field(default_factory=AIConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
 
     # providers enabled for this run (empty = auto from plan)

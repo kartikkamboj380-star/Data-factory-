@@ -1,0 +1,40 @@
+{
+  "cases": 132,
+  "crashed": 0,
+  "intent_cases": 111,
+  "intent_accuracy": 1.0,
+  "field_checks": 320,
+  "field_accuracy": 1.0,
+  "per_field": {
+    "topic_has": 1.0,
+    "lang": 1.0,
+    "diff": 1.0,
+    "dt": 1.0,
+    "size": 1.0,
+    "rt_contains": 1.0,
+    "pur": 1.0,
+    "aud": 1.0,
+    "langs_contains": 1.0,
+    "region": 1.0,
+    "il": 1.0,
+    "amb": 1.0,
+    "quality": 1.0,
+    "formats": 1.0
+  },
+  "per_category": {
+    "english_programming": 1.0,
+    "difficulty_variants": 1.0,
+    "content_types": 1.0,
+    "gk_geography_india": 1.0,
+    "hindi_devanagari": 1.0,
+    "hinglish_roman": 1.0,
+    "spelling_variants": 1.0,
+    "ambiguous_incomplete": 1.0,
+    "sizes_formats_misc": 1.0
+  },
+  "failures": [],
+  "corpus_size": 132,
+  "evaluated_layer": "deterministic (recorded AI fallback)",
+  "real_model": null,
+  "real_model_note": "no LLM API key or downloadable local model weights available in this environment; the AI provider adapters are tested end-to-end against real HTTP request/response semantics (httpx.MockTransport) and the honest probe reports 'not available' when unconfigured"
+}

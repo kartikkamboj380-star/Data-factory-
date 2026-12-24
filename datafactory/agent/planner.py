@@ -31,6 +31,7 @@ v0.6 planner upgrades (mission §1):
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -46,10 +47,22 @@ TAXONOMY_VERSION = "2026.12"
 _SIZE_RE = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(tb|tib|gb|gib|mb|mib|kb|kib|b)\b", re.IGNORECASE)
 
+# priority order: the SUBJECT words (gk/programming/math/history) win over
+# the record-shape words (qa/instruction/...) — "physics questions" is a
+# physics dataset, "indian history sawal jawab" a history dataset
 _TYPE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("gk", re.compile(r"\b(gk|general knowledge|world knowledge|"
                       r"facts? (dataset|corpus)|trivia)\b", re.IGNORECASE)),
-    ("qa", re.compile(r"\b(question[s]?[ -]answers?|q&a|quiz|faq|"
+    ("programming", re.compile(r"\b(programm(ing|er)|cod(e|ing)|software|"
+                               r"developer|source code|snippet(s)?|"
+                               r"development)\b", re.IGNORECASE)),
+    ("math_science", re.compile(r"\b(math(s|ematics)?|physics|chemistry|"
+                                r"biology|scientific|algebra|calculus|"
+                                r"geometry|statistics)\b", re.IGNORECASE)),
+    ("history", re.compile(r"\b(history|historical|world war|civil war|"
+                           r"ancient|medieval|empire(s)?|dynasty|"
+                           r"polity|constitution)\b", re.IGNORECASE)),
+    ("qa", re.compile(r"\b(question[s]?[ -]answers?|q&a|quiz|faq|trivia|"
                       r"questions and answers)\b", re.IGNORECASE)),
     ("instruction", re.compile(r"\b(instruction(s)?[ -]following|"
                                r"instruct(g|ion)?|prompts?|finetun(e|ing)|"
@@ -61,20 +74,17 @@ _TYPE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("educational", re.compile(r"\b(educat(e|ion|ional)|tutorial(s)?|"
                                r"course(s)?|lesson(s)?|curriculum|learn(ing)?)\b",
                                re.IGNORECASE)),
-    ("math_science", re.compile(r"\b(math(s|ematics)?|physics|chemistry|"
-                                r"biology|scientific|algebra|calculus|"
-                                r"geometry|statistics)\b", re.IGNORECASE)),
     ("technical_docs", re.compile(r"\b(documentation|docs|api reference|"
                                   r"manual|handbook|specification)s?\b", re.IGNORECASE)),
-    ("programming", re.compile(r"\b(programm(ing|er)|cod(e|ing)|software|"
-                               r"developer|source code|snippet(s)?|"
-                               r"development)\b", re.IGNORECASE)),
 ]
 
 _LANG_RE = re.compile(
-    r"(?<![\w])(python|javascript|typescript|js|ts|c#|csharp|c\+\+|cpp|java|"
-    r"golang|rust|ruby|php|swift|kotlin|scala|sql|html|css|perl|r|matlab|"
-    r"\.net|dotnet|node(?:\.js)?|react|django|flutter)(?![\w+#])", re.IGNORECASE)
+    r"(?<![\w])(c\s+sharp|c\s+plus\s+plus|python|javascript|typescript|"
+    r"js|ts|c#|csharp|"
+    r"c\+\+|cpp|java|golang|(?-i:Go)(?![a-z])|(?i:go)(?=\s+programming)|"
+    r"rust|ruby|php|swift|kotlin|"
+    r"scala|sql|html|css|perl|r|matlab|\.net|dotnet|node(?:\.js)?|react|"
+    r"django|flutter)(?![\w+#])", re.IGNORECASE)
 
 # natural (human) language scope: "in Hindi and English", "multilingual", ...
 _NATLANG_MAP = {"hindi": "hi", "english": "en", "bengali": "bn",
@@ -105,24 +115,103 @@ _INTENT_RE = re.compile(
     r"(?i)\b(create|make|build|collect|generate|produce|gather|prepare|"
     r"get|give|want|need|plan|design)\b")
 
-# difficulty levels and ordered ranges ("beginner-to-expert")
-_DIFF_WORD = r"(beginner|intermediate|advanced|expert)"
+# difficulty levels and ordered ranges ("beginner-to-expert"); "basics",
+# "fundamentals", "novice" map to beginner (synonyms people actually write)
+_DIFF_WORD = r"(beginners?|intermediate|advanced|expert|fundamentals?|basics?"\
+              r"|novice)"
+_DIFF_SYNONYMS = {"fundamental": "beginner", "fundamentals": "beginner",
+                  "basic": "beginner", "basics": "beginner",
+                  "beginners": "beginner", "novice": "beginner"}
 _DIFF_RANGE_RE = re.compile(
     r"(?i)\b" + _DIFF_WORD + r"\s*(?:-\s*to\s*-|-\s*to\b|\s*to\b|-|–|→|"
-    r"\s*(?:through|till|until)\b)\s*(?:the\s+)?(?:" + _DIFF_WORD
+    r"\s*(?:through|till|until|then)\b)\s*(?:the\s+)?(?:" + _DIFF_WORD
     + r"(?:\s+level)?)", )
 _DIFF_RANGE_RE2 = re.compile(
     r"(?i)\b(?:from\s+)?(?:" + _DIFF_WORD + r"(?:\s+level)?)\s*"
-    r"(?:-\s*to\b|\s*to\b|-\s*|\s*(?:through|till|until)\b)\s*" + _DIFF_WORD, )
+    r"(?:-\s*to\b|\s*to\b|-\s*|\s*(?:through|till|until|then)\b)\s*" + _DIFF_WORD, )
 _DIFF_EXPLICIT_RE = re.compile(
     r"(?i)\bdifficulty\s*[:=]\s*((?:beginner|intermediate|advanced|expert)"
     r"(?:\s*[,&/]\s*(?:beginner|intermediate|advanced|expert))*)")
 _DIFF_ADJ_RE = re.compile(r"(?i)(?<![\w-])" + _DIFF_WORD + r"(?![\w-])")
 _DIFF_FOCUS_RE = re.compile(
-    r"(?i)\b(beginner|intermediate|advanced|expert)\s+difficulty")
+    r"(?i)\b(beginner|intermediate|advanced|expert|novice)\s+difficulty")
 _DIFFICULTY_ORDER = {"beginner": 0, "intermediate": 1, "advanced": 2,
                      "expert": 3}
 _DIFFICULTY_SEQ = ("beginner", "intermediate", "advanced", "expert")
+
+# ---------------------------------------------------------------- fuzzy vocab
+# deterministic spelling correction for the fallback planner: tokens close
+# (>= 0.86 similarity, length >= 3) to a known term map onto it.  Every
+# correction is disclosed in plan.notes — never a silent rewrite.
+_FUZZY_VOCAB: dict[str, str] = {
+    # languages + common aliases (canonical)
+    "python": "python", "javascript": "javascript", "typescript":
+        "typescript", "java": "java", "rust": "rust", "ruby": "ruby",
+    "php": "php", "swift": "swift", "kotlin": "kotlin", "scala": "scala",
+    "perl": "perl", "matlab": "matlab", "golang": "golang", "sql": "sql",
+    "html": "html", "css": "css",
+    # difficulty
+    "pyhton": "python", "pyton": "python", "beginners": "beginners",
+    "programing": "programming", "programin": "programming",
+    "beginner": "beginner",
+    "intermediate": "intermediate",
+    "advanced": "advanced", "expert": "expert", "expert": "expert",
+    "novice": "beginner",
+    "fundamentals": "fundamentals", "basics": "basics",
+    # domains / common request nouns
+    "machine": "machine", "learning": "learning", "knowledge": "knowledge",
+    "programming": "programming", "cybersecurity": "cybersecurity",
+    "dataset": "dataset", "history": "history", "geography": "geography",
+}
+_FUZZY_RATIO = 0.86
+_TOKEN_RE = re.compile(r"[A-Za-z]{3,}")
+# words that must never be corrected (too risky / meaningless similarity)
+_FUZZY_NEVER = frozenset({
+    "rest", "test", "most", "case", "post", "fast", "cost", "host", "list",
+    "this", "that", "with", "from", "make", "make", "want", "need", "some",
+    "give", "full", "plus", "ras", "ask", "use", "set", "sets", "also",
+})
+
+
+def correct_spelling(text: str) -> tuple[str, list[str]]:
+    """Deterministically correct near-miss vocabulary in the request.
+
+    Returns the corrected text and the list of corrections (disclosed by the
+    caller in plan.notes).  Only whole-word tokens against the curated
+    vocabulary are considered, at a conservative similarity threshold.
+    """
+    corrections: list[str] = []
+    seen: set[str] = set()
+
+    def _fix(match: re.Match) -> str:
+        tok = match.group(0)
+        low = tok.lower()
+        if low in _FUZZY_NEVER:
+            return tok
+        # curated exact entries (including recorded common misspellings)
+        # map onto their canonical form
+        target = _FUZZY_VOCAB.get(low)
+        if target is not None:
+            if target != low:
+                seen.add(target)
+                if f"{tok}→{target}" not in corrections:
+                    corrections.append(f"{tok}→{target}")
+                return target
+            return tok
+        best, best_ratio = "", 0.0
+        for cand in _FUZZY_VOCAB:
+            if cand == low:
+                continue
+            r = difflib.SequenceMatcher(None, low, cand).ratio()
+            if r > best_ratio:
+                best, best_ratio = cand, r
+        if best_ratio >= _FUZZY_RATIO and best not in seen:
+            seen.add(best)
+            corrections.append(f"{tok}→{best}")
+            return best
+        return tok
+
+    return _TOKEN_RE.sub(_fix, text), corrections
 
 # purpose ("for AI training") and audience ("for beginners")
 _PURPOSE_PATTERNS: list[tuple[str, re.Pattern]] = [
@@ -138,13 +227,26 @@ _PURPOSE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("RAG", re.compile(r"(?i)\bfor\s+(rag|retrieval)\b")),
 ]
 _AUDIENCE_RE = re.compile(
-    r"(?i)\bfor\s+(beginners?|students?|kids?|children|developers?|"
-    r"engineers?|professionals?|interview\s+preparation)\b")
+    r"(?i)\bfor\s+(beginners?|students?|kids?|children|developers?|devs?|"
+    r"programmers?|engineers?|professionals?|interview\s+preparation|"
+    r"exam\s+preparation|exams?)\b")
+# intensifiers are never topic material
+_INTENSIFIERS_RE = re.compile(
+    r"(?i)\b(highly|very|really|extremely|super|complete|proper|good|"
+    r"great|whole|entire|full)\b")
 
 # record-type phrases (extends the generic record-type scan below)
 _CODING_QA_RE = re.compile(
-    r"(?i)\b((coding|programming|code)\s+(questions?\s+and\s+answers?|"
-    r"q\s*&\s*a|qa)|(questions?\s+and\s+answers?)\s+about\s+code)\b")
+    r"(?i)\b((coding|programming|code)\s+"
+    r"(questions?\s*(and|with)?\s*(answers?)?|problems?"
+    r"(\s*(and|with)\s+((detailed\s+)?(answers?|solutions?)))?"
+    r"|tasks?|exercises?|challenges?(\s*(and|with)\s+solutions?)?"
+    r"|q\s*&\s*a|qa)|(questions?\s+and\s+answers?)\s+about\s+code)\b")
+_CODING_SOLUTIONS_RE = re.compile(r"(?i)\b(detailed\s+)?solutions?\b")
+_MCQ_RE = re.compile(r"(?i)\bmcqs?\b|\bmultiple[- ]choice\b")
+# "high quality" phrasing maps to the strict verification profile
+_HIGH_QUALITY_RE = re.compile(
+    r"(?i)\b(high(est)?|top|best)[- ]quality\b|\bcarefully\s+verified\b")
 
 # export format phrases: "in jsonl", "as jsonl and csv", "export as parquet"
 _FORMAT_WORD = r"(jsonl|json|csv|txt|parquet|arrow)"
@@ -176,7 +278,8 @@ _SCRIPT_LANGUAGES: list[tuple[re.Pattern, str]] = [
 _HI_TRANSLIT: dict[str, str] = {
     "मुझे": "i want", "चाहिए": "want", "चाहीए": "want", "बनाओ": "create",
     "बनाइए": "create", "बनाना": "create", "बनाएं": "create", "करो": "make",
-    "का": "of", "की": "of", "के": "of", "एक": "a", "डेटासेट": "dataset",
+    "का": "of", "की": "of", "के": "of", "एक": "a",
+    "डेटासेट": "dataset",
     "डाटासेट": "dataset", "डेटा": "data", "सेट": "set",
     "प्रोग्रामिंग": "programming", "प्रोग्राम": "program",
     "पायथन": "python", "पाइथन": "python", "रस्ट": "rust",
@@ -202,11 +305,38 @@ _HI_TRANSLIT: dict[str, str] = {
     "के लिए": "for", "एआई": "ai", "प्रशिक्षण": "training",
     "ट्रेनिंग": "training", "फाइन": "fine", "ट्यूनिंग": "tuning",
     "शिक्षा": "education", "सीखना": "learning", "सीखने": "learning",
+    "पर": "on", "में": "in", "से": "to", "कहानी": "stories",
+    "और": "and", "बच्चों": "children", "बच्चे": "children",
+    "कहानियाँ": "stories", "पढ़ने": "reading",
 }
 
 _HI_TRANSLIT_RE = re.compile(
     "|".join(re.escape(w) for w in
              sorted(_HI_TRANSLIT, key=len, reverse=True)))
+
+# romanized (non-Devanagari) Hinglish request vocabulary
+_HINGLISH_ROMAN = {
+    "mujhe": "i want", "chahiye": "want", "chaiye": "want", "chahiye":
+    "want", "banao": "create", "banaye": "create", "banao": "create",
+    "karo": "make", "dedo": "give", "dijiye": "give", "chahiye": "want",
+    "se": "to", "tak": "till", "ka": "of", "ki": "of", "ke": "of",
+    "ek": "a", "hai": "", "se": "to", "hindi": "hindi",
+    "bharatiya": "indian",
+    "samanya": "general", "gyan": "knowledge", "gyan": "knowledge",
+    "prashn": "questions", "sawal": "questions", "uttar": "answers",
+    "jawab": "answers", "shuruaat": "beginner", "unnat": "advanced",
+    "madhyam": "intermediate", "ai": "ai", "training": "training",
+    "ke_liye": "for", "liye": "for", "itihas": "history",
+    "prashikshan": "training", "bhugol": "geography", "vigyan": "science",
+    "rajniti": "polity", "samvidhan": "constitution",
+    "arthvyavastha": "economy", "sanskriti": "culture", "ganit": "math",
+    "banana": "create", "banake": "create", "bharat": "india",
+    "kahani": "stories", "padhne": "reading", "chiye": "want",
+    "aur": "and",
+}
+_HINGLISH_ROMAN_RE = re.compile(
+    r"\b(" + "|".join(re.escape(w) for w in _HINGLISH_ROMAN) + r")\b",
+    re.IGNORECASE)
 
 # ---------------------------------------------------------------- taxonomies
 TOPIC_TAXONOMIES: dict[str, list[str]] = {
@@ -293,6 +423,14 @@ TOPIC_TAXONOMIES: dict[str, list[str]] = {
         "ancient history", "medieval history", "early modern history",
         "modern history", "political history", "social and economic history",
         "historiography", "primary sources",
+    ],
+    "machine learning": [
+        "fundamentals and notation", "data preprocessing",
+        "supervised learning", "regression", "classification",
+        "clustering and unsupervised learning", "neural networks",
+        "evaluation and metrics", "feature engineering",
+        "model selection and tuning", "deep learning",
+        "deployment and mlops",
     ],
 }
 
@@ -494,12 +632,23 @@ def _normalize_request(text: str) -> str:
     if _DEVANAGARI_RE.search(raw):
         translit = _HI_TRANSLIT_RE.sub(
             lambda m: " " + _HI_TRANSLIT[m.group(0)] + " ", raw)
-        translit = re.sub(r"\s+", " ", translit).strip()
-    return raw, instruction_language, translit
+    # romanized Hinglish ("mujhe python ka dataset beginner se advanced tak
+    # chahiye") maps onto the English request shape; applied only when a
+    # Hinglish marker is present so English text is never distorted
+    if _HINGLISH_RE.search(translit):
+        translit = _HINGLISH_ROMAN_RE.sub(
+            lambda m: " " + _HINGLISH_ROMAN[m.group(0).lower()] + " ",
+            translit)
+    translit = re.sub(r"\s+", " ", translit).strip()
+    # deterministic spelling correction for near-miss vocabulary
+    corrected, fixes = correct_spelling(translit)
+    return raw, instruction_language, corrected, fixes
 
 
 def _expand_difficulty_range(lo: str, hi: str) -> list[str]:
-    i, j = _DIFFICULTY_ORDER[lo.lower()], _DIFFICULTY_ORDER[hi.lower()]
+    lo = _DIFF_SYNONYMS.get(lo.lower(), lo.lower())
+    hi = _DIFF_SYNONYMS.get(hi.lower(), hi.lower())
+    i, j = _DIFFICULTY_ORDER[lo], _DIFFICULTY_ORDER[hi]
     if i > j:
         i, j = j, i
     return list(_DIFFICULTY_SEQ[i:j + 1])
@@ -517,12 +666,14 @@ def _extract_difficulties(text: str) -> tuple[list[str], str]:
         words = re.findall(_DIFF_WORD, m.group(1), re.IGNORECASE)
         seen: list[str] = []
         for w in words:
-            if w.lower() not in seen:
-                seen.append(w.lower())
+            w = _DIFF_SYNONYMS.get(w.lower(), w.lower())
+            if w in _DIFFICULTY_ORDER and w not in seen:
+                seen.append(w)
         return seen, m.group(0)
     m = _DIFF_FOCUS_RE.search(text)
     if m:
-        return [m.group(1).lower()], m.group(0)
+        w = _DIFF_SYNONYMS.get(m.group(1).lower(), m.group(1).lower())
+        return [w], m.group(0)
     # bare adjectives ("an advanced C++ programming dataset"); skip words
     # that are part of an already-matched range phrase
     covered = _DIFF_RANGE_RE.search(text) or _DIFF_RANGE_RE2.search(text)
@@ -531,8 +682,8 @@ def _extract_difficulties(text: str) -> tuple[list[str], str]:
         if covered and covered.group(0).lower() in text[max(
                 0, m.start() - 30):m.end() + 30].lower():
             continue
-        w = m.group(1).lower()
-        if w not in levels:
+        w = _DIFF_SYNONYMS.get(m.group(1).lower(), m.group(1).lower())
+        if w in _DIFFICULTY_ORDER and w not in levels:
             levels.append(w)
     if len(levels) > 1 and levels == sorted(
             levels, key=_DIFFICULTY_ORDER.get):
@@ -543,14 +694,10 @@ def _extract_difficulties(text: str) -> tuple[list[str], str]:
 def _extract_record_types(text: str) -> list[str]:
     """Explicit record-type requests, including coding-QA phrasing."""
     types: list[str] = []
-    if _CODING_QA_RE.search(text):
-        types += ["coding_qa", "qa"]
+    # priority 1: an explicit record-type spec ("with qa and code records")
     m = re.search(r"(?i)\brecord\s*types?\b[:\s]*([a-z_,\s]+)", text)
     if not m:
         m = re.search(r"(?i)\bwith\s+([a-z_,\s]+?)\s+records?\b", text)
-    if not m and not types and re.search(r"(?i)\bquestions?\s+and\s+answers?\b",
-                                         text):
-        types.append("qa")
     if m:
         known = {"qa", "question", "answering", "code", "coding", "explanation",
                  "explanations", "tutorial", "tutorials", "document",
@@ -567,6 +714,62 @@ def _extract_record_types(text: str) -> list[str]:
         for t in requested:
             if t not in types:
                 types.append(t)
+    # priority 2: coding-phrases ("coding questions and answers",
+    # "coding problems with detailed solutions")
+    if _CODING_QA_RE.search(text):
+        if "coding_qa" not in types:
+            types.append("coding_qa")
+        if "qa" not in types:
+            types.append("qa")
+        if _CODING_SOLUTIONS_RE.search(text) and "explanation" not in types:
+            types.append("explanation")
+        if (re.search(r"(?i)\b(problems?|tasks?|exercises?|challenges?)\b",
+                      text) and "code" not in types):
+            types.append("code")
+    # priority 3: enumerate known content words after a collection verb
+    # ("Collect Python tutorials, examples, documentation ...")
+    m_enum = re.search(
+        r"(?i)\b(collect|gather|including|containing|covering|with)\s+"
+        r"([a-z0-9+,\s\-]+)", text)
+    if m_enum:
+        known_words = {
+            "tutorial": "tutorial", "tutorials": "tutorial",
+            "example": "code", "examples": "code",
+            "documentation": "document", "docs": "document",
+            "document": "document", "documents": "document",
+            "explanation": "explanation", "explanations": "explanation",
+            "question": "qa", "questions": "qa", "answer": "qa",
+            "answers": "qa", "exercise": "coding_qa",
+            "exercises": "coding_qa", "task": "coding_qa",
+            "tasks": "coding_qa", "quiz": "qa", "code": "code",
+            "qa": "qa", "gk": "gk", "mcq": "mcq",
+            "facts": "gk", "quizzes": "qa", "summary": "summary",
+                "summaries": "summary",
+        }
+        for tok in re.split(r"[,\s]+", m_enum.group(2)):
+            rt = known_words.get(tok.lower())
+            if rt and rt not in types:
+                types.append(rt)
+    if _MCQ_RE.search(text) and "mcq" not in types:
+        types.append("mcq")
+    if (not types and re.search(r"(?i)\bquestions?\s+(and\s+)?answers?\b",
+                                text)):
+        types.append("qa")
+    # priority 4: bare content nouns with no collection verb
+    # ("Java tutorials dataset", "python code snippets dataset")
+    if not types:
+        _noun_scan = [
+            (re.compile(r"(?i)\btutorials?\b"), "tutorial"),
+            (re.compile(r"(?i)\bsnippets?\b"), "code"),
+            (re.compile(r"(?i)\bexplanations?\b"), "explanation"),
+            (re.compile(r"(?i)\b(trivia|faq)\b"), "qa"),
+            (re.compile(r"(?i)\b(questions?|quizzes?)\b"), "qa"),
+            (re.compile(r"(?i)\bfacts?\b"), "gk"),
+        ]
+        for pattern, rt in _noun_scan:
+            if pattern.search(text):
+                types.append(rt)
+                break
     return types
 
 
@@ -679,14 +882,20 @@ def _subtopic_plan(topic: str, dataset_type: str,
     Explicit "covering X, Y and Z" lists in the instruction always win.
     """
     text = topic.lower()
-    # 1) explicit list in the instruction
+    # 1) explicit list in the instruction — but "covering fundamentals to
+    # expert level" is a difficulty range, not a subtopic list
     m = re.search(r"(?:cover(?:ing|s)?|includes?|containing)\s+(.+)$", text)
     if m:
-        explicit = [s.strip(" .,") for s in re.split(r",| and |/",
-                                                     m.group(1))
-                    if 2 < len(s.strip(" .,")) < 40]
-        if explicit:
-            return explicit[:12]
+        tail = m.group(1)
+        is_range = bool(re.search(
+            r"(?i)\b(beginner|intermediate|advanced|expert|fundamentals?"
+            r"|basics?|novice)\b\s*(?:-|–|to|through|till|until|→)", tail))
+        if not is_range:
+            explicit = [s.strip(" .,") for s in re.split(r",| and |/",
+                                                         tail)
+                        if 2 < len(s.strip(" .,")) < 40]
+            if explicit:
+                return explicit[:12]
     # 2) curated taxonomy by best keyword overlap with the topic
     best_key, best_hits = "", 0
     for key, subs in TOPIC_TAXONOMIES.items():
@@ -735,7 +944,11 @@ def parse_instruction(instruction: str,
                             "reason": reason})
 
     # ------------------------------------------------------------- normalize
-    raw, instruction_language, text = _normalize_request(original)
+    raw, instruction_language, text, spelling_fixes = _normalize_request(
+        original)
+    for fix in spelling_fixes:
+        notes.append(f"spelling corrected: {fix} "
+                     "(deterministic fuzzy match)")
 
     # ------------------------------------------------------- target size
     target_size = cfg.target_size
@@ -780,7 +993,8 @@ def parse_instruction(instruction: str,
         # common abbreviations fold to their canonical language name
         lang_alias = {"js": "javascript", "ts": "typescript",
                       "golang": "golang", "csharp": "c#", "cpp": "c++",
-                      "dotnet": ".net"}
+                      "c sharp": "c#", "c plus plus": "c++",
+                      "go": "golang", "dotnet": ".net"}
         language = lang_alias.get(lm.group(0).lower(), lm.group(0).lower())
         # a programming language without an explicit type means programming
         if dataset_type == "general" and language in (
@@ -813,6 +1027,11 @@ def parse_instruction(instruction: str,
     diff_levels_probe, diff_m_probe = _extract_difficulties(text)
     if diff_m_probe:
         topic = topic.replace(diff_m_probe, " ")
+        # "covering fundamentals to expert level": the range verb becomes
+        # a leftover once the range itself is removed
+        topic = re.sub(r"(?i)\b(cover(?:ing|s)?|including|containing|"
+                       r"spanning)\b[\s.,;:]*$", " ", topic)
+    topic = _INTENSIFIERS_RE.sub(" ", topic)
     if purpose_m:
         topic = topic.replace(purpose_m, " ")
     if audience_m:
@@ -824,7 +1043,9 @@ def parse_instruction(instruction: str,
                        topic)
     topic = re.sub(r"(?i)\b(create|build|make|generate|produce|a|an|the|"
                    r"collect|gather|prepare|want|need|give|me|with|dataset|"
-                   r"data\s*set|corpus|of|size[d]?)\b", " ", topic)
+                   r"data\s*set|data|corpus|of|size[d]?|till|until|for|"
+                   r"level|about|something|anything|regarding|please|"
+                   r"detailed|solutions?|on|in)\b", " ", topic)
     topic = re.sub(r"\s+", " ", topic).strip(" .,-")
     if not topic:
         topic = language or dataset_type.replace("_", " ")
@@ -837,7 +1058,10 @@ def parse_instruction(instruction: str,
                 "suggestion": "name the subject, e.g. 'Python web "
                               "programming dataset'",
             })
-    if topic.lower() in ("something", "anything", "me something", "it"):
+    generic_topic = (topic.lower() == dataset_type.replace("_", " ")
+                     and dataset_type == "general" and not language)
+    if topic.lower() in ("something", "anything", "me something", "it") \
+            or generic_topic:
         ambiguities.append({
             "code": "missing_topic",
             "message": "the request names no usable topic",
@@ -1064,6 +1288,14 @@ def parse_instruction(instruction: str,
         "quarantine_unknown_license": True,
     }
 
+    # explicit quality wording ("high quality dataset") lifts balanced to
+    # strict; disclosed in notes — never a silent change
+    plan_quality = cfg.quality_profile
+    if _HIGH_QUALITY_RE.search(text) and plan_quality == "balanced":
+        plan_quality = "strict"
+        notes.append('"high quality" requested: using strict verification '
+                     'profile')
+
     plan = Plan(
         instruction=raw,
         dataset_name=dataset_name,
@@ -1088,7 +1320,7 @@ def parse_instruction(instruction: str,
         difficulty=difficulty,
         languages=language_cfg,
         region=region,
-        quality_profile=cfg.quality_profile,
+        quality_profile=plan_quality,
         plan_version=PLAN_VERSION,
         normalized_request=text,
         intent=intent,

@@ -24,6 +24,15 @@ from .config import Config, load_config, save_config
 from .util import human_size
 
 
+def _add_planner_arg(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--planner", default=None,
+                    choices=["auto", "ai", "deterministic"],
+                    help="understanding backend: 'ai' = AI NLU primary "
+                         "(deterministic fallback recorded), 'deterministic' "
+                         "= rules only, 'auto' = AI when ai.enabled in "
+                         "config (default)")
+
+
 def _setup_logging(level: str) -> None:
     logging.basicConfig(
         level=getattr(logging, level.upper(), logging.INFO),
@@ -86,6 +95,8 @@ def _build_config(args: argparse.Namespace) -> Config:
         overrides["difficulty"] = args.difficulty
     if getattr(args, "language", None) and not overrides.get("languages"):
         overrides["languages"] = args.language
+    if getattr(args, "planner", None):
+        overrides["planner_mode"] = args.planner
     if getattr(args, "log_level", None):
         overrides["log_level"] = args.log_level
     cfg = load_config(getattr(args, "config", None), overrides)
@@ -156,6 +167,7 @@ def cmd_providers(args: argparse.Namespace) -> int:
 
 
 async def _run_job(cfg: Config, instruction: str, resume: bool) -> int:
+    from .agent.nlu.planner import PlanningClarificationNeeded
     from .agent.orchestrator import Orchestrator
     from .report.progress import ProgressReporter
 
@@ -164,6 +176,14 @@ async def _run_job(cfg: Config, instruction: str, resume: bool) -> int:
     reporter.start()
     try:
         result = await orch.run()
+    except PlanningClarificationNeeded as exc:
+        await reporter.stop()
+        await orch.close()
+        print("\nclarification needed before planning can proceed:")
+        print(f"  {exc.question}")
+        print("re-run with a more explicit instruction that names the "
+              "subject (the system does not guess it).")
+        return 2
     finally:
         await reporter.stop()
         await orch.close()
@@ -198,9 +218,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("error: empty instruction", file=sys.stderr)
         return 2
     from .agent.planner import build_plan
+    from .agent.nlu.planner import planner_mode_description
     print(f"DATA FACTORY v{__version__}")
     print(f"  instruction : {instruction}")
     print(f"  workdir     : {cfg.workdir}")
+    print(f"  planner     : {planner_mode_description(cfg)}")
     print(f"  target size : {build_plan(instruction, cfg).target_size}")
     try:
         return asyncio.run(_run_job(cfg, instruction, resume=False))
@@ -299,12 +321,34 @@ def cmd_plan(args: argparse.Namespace) -> int:
     from .agent.planner import build_plan
     from .hardware import HardwareProfile
     from .util import human_size
-    plan = build_plan(instruction, cfg)
+    outcome_dict = None
+    plan = None
+    use_ai = cfg.planner_mode != "deterministic" and (
+        cfg.ai.enabled or cfg.planner_mode == "ai")
+    if use_ai:
+        from .agent.nlu.planner import build_plan_auto
+        plan, outcome = asyncio.run(build_plan_auto(instruction, cfg))
+        outcome_dict = outcome.to_dict()
+        if plan is None:
+            if getattr(args, "json", False):
+                print(json.dumps({"needs_clarification": True,
+                                  "clarification_question":
+                                      outcome.clarification_question,
+                                  "nlu": outcome_dict},
+                                 indent=2, ensure_ascii=False))
+            else:
+                print("clarification needed before planning can proceed:")
+                print(f"  {outcome.clarification_question}")
+            return 3
+    else:
+        plan = build_plan(instruction, cfg)
     prof = HardwareProfile.detect(mode=cfg.hardware_mode,
                                   max_ram_mb=cfg.max_ram_mb)
     budget = prof.collection_budget(plan.target_bytes, cfg.workdir)
     if getattr(args, "json", False):
         structured = plan.structured()
+        if outcome_dict:
+            structured["nlu"] = outcome_dict
         if not getattr(args, "show_queries", False):
             for s in structured["subtopics"]:
                 s["queries"] = [f"<{len(s['queries'])} queries>"]
@@ -313,6 +357,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         return 0
     print(json.dumps({
         "instruction": instruction,
+        "planner": outcome_dict or {"mode": "deterministic"},
         "dataset_name": plan.dataset_name,
         "topic_label": plan.topic_label,
         "dataset_type": plan.dataset_type,
@@ -614,6 +659,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("plan", help="dry-run: show the structured plan and "
                         "resource estimate without collecting")
+    _add_planner_arg(sp)
     sp.add_argument("instruction", nargs="*", help="dataset instruction")
     sp.add_argument("--topic", default=None)
     sp.add_argument("--target-size", default=None, dest="target_size")
@@ -640,6 +686,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_doctor)
 
     sp = sub.add_parser("run", help="start a dataset creation job")
+    _add_planner_arg(sp)
     sp.add_argument("instruction", nargs="+", help="dataset instruction")
     sp.add_argument("--target-size", default=None,
                     help="e.g. '10 GB', '500 MB' (overrides instruction)")

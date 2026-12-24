@@ -22,6 +22,17 @@ correct, and nothing is padded to hit a quota.
 
 ---
 
+## What is new in v0.7 (AI-powered NLU)
+
+| Area | Upgrade |
+|---|---|
+| **AI is now the primary understanding system** | A configurable LLM provider (`openai_compat` for OpenAI/vLLM/LM Studio/llama.cpp, `ollama` for local models, `anthropic`) converts the instruction into a **strictly validated JSON contract** (17 fields: topic, domain, language, difficulty, subtopics, content types, purpose, audience, region, natural languages, formats, size, quality, confidence, clarification, assumptions). Timeout, bounded retries, response caps; invalid model answers never reach the engine. The deterministic rule planner is kept **only as a recorded fallback** — every fallback carries `fallback_reason` in `planner_meta`, and `mode: "ai"` is claimed only after a real completion + validation. |
+| **Clarification over invention** | When no subject can be inferred, the planner returns a clarification question and **no plan** (`needs_clarification` → `PlanningClarificationNeeded`); ambiguous deterministic requests raise `missing_topic`. The system never silently invents a subject. |
+| **Synonyms, spelling, Hindi & Hinglish** | The understanding layer (AI when configured, hardened rules otherwise) handles synonyms and ranges (`fundamentals`, `novice`, `beginners then advanced`, `शुरुआत से उन्नत तक`), spelling mistakes (`pyton`, `pyhton`, `javascrip`, `beginers`, `advnaced` — every correction disclosed in `plan.notes`), Hindi Devanagari and romanized Hinglish (`mujhe python ka dataset beginner se advanced tak chahiye`). **Evaluated on a 132-instruction corpus**: intent accuracy **1.000**, field-level accuracy **1.000** over 320 checks, 0 crashes, 9/9 categories (`benchmarks/results/nlu-corpus.json`). |
+| **Provider-agnostic & honest** | `planner_mode: auto\|ai\|deterministic` (`--planner` flag), per-provider models/keys/base URLs, real completion-based probing (`available: false` + reason when unreachable), response cache keyed by request+model+prompt version. **Honest model statement:** no LLM API key or downloadable local weights exist in this environment, so no real model was exercised here — the full adapter→schema→mapping pipeline is verified end-to-end against real local HTTP servers speaking the actual wire protocols (`tests/test_nlu_e2e_http.py`). See `docs/nlu.md`. |
+
+---
+
 ## What is new in v0.6 (this release)
 
 | Area | Upgrade |
@@ -302,7 +313,7 @@ datafactory/
 ├── licensing.py           # SPDX normalization + family classification
 ├── config.py              # layered config: defaults → YAML → env → CLI
 ├── records.py             # canonical Record (typed fields + quality states)
-├── agent/                 # planner · llm (optional) · tools · orchestrator
+├── agent/                 # planner · nlu/ (AI NLU: providers, schema, AIPlanner) · llm (optional) · tools · orchestrator
 ├── discovery/             # provider registry: pypi npm github gitlab hf cc docs web
 │                          # crates nuget maven local
 ├── collect/               # fetcher · ratelimit · robots · crawler · sitemap
@@ -444,6 +455,8 @@ Layered: built-in defaults → `config/*.yaml` → environment
 | `hardware_mode` / `max_ram_mb` | `auto` / `0` | hardware profile + RAM cap |
 | `network.per_host_rps` | `2.0` | polite per-host rate limit |
 | `llm.enabled` | `false` | optional LLM plan refinement |
+| `planner_mode` | `auto` | `ai`/`auto`/`deterministic` — AI NLU primary when enabled (v0.7) |
+| `ai.enabled` | `false` | AI-powered NLU planner (provider/model configurable; recorded fallback) |
 
 See [`docs/configuration.md`](docs/configuration.md) for the full list.
 

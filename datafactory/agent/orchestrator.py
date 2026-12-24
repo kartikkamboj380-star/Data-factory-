@@ -366,7 +366,18 @@ class Orchestrator:
 
         if self.plan is None:
             self.state.set_phase(Phase.PLANNING)
-            self.plan = build_plan(self.instruction, self.cfg)
+            # AI NLU is the primary understanding path when configured;
+            # build_plan_auto records any fallback honestly in planner_meta.
+            from .nlu.planner import (PlanningClarificationNeeded,
+                                      build_plan_auto)
+            plan, outcome = await build_plan_auto(self.instruction, self.cfg)
+            if plan is None:
+                self.state.log_event(
+                    "INFO", "clarification needed: "
+                            f"{outcome.clarification_question}")
+                raise PlanningClarificationNeeded(
+                    outcome.clarification_question, outcome)
+            self.plan = plan
             await self._refine_plan_with_llm()
         assert self.plan is not None
         # operator config always wins over a persisted plan (resume support)

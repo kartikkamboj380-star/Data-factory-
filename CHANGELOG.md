@@ -1,5 +1,54 @@
 # Changelog
 
+## v0.7.0 (2026-12-23) — AI-powered NLU (AI primary, deterministic recorded fallback)
+
+### Added
+* `datafactory/agent/nlu/` — the AI NLU module: provider adapters
+  (`openai_compat`, `ollama`, `anthropic`; injectable transport), the strict
+  NLU JSON contract (`NLU_JSON_SCHEMA`, `validate_nlu_json` with all
+  violations recorded), `extract_json` (fence/prose tolerant) and
+  `AIPlanner` (`planner_mode: auto|ai|deterministic`, clarification path,
+  response cache, honest fallback recording).
+* `build_plan_auto` — the single honest planning entry point used by the
+  CLI and the orchestrator; `PlanningClarificationNeeded` surfaces a
+  clarification question verbatim and produces no plan.
+* CLI `--planner auto|ai|deterministic` on `run` and `plan`;
+  `plan --json` includes the `nlu` outcome block (mode, provider, model,
+  confidence, fallback reason); `run` prints which planner will be used.
+* `probe_provider` — a real tiny completion round-trip is the only
+  availability proof; configuration alone never counts as a working model.
+* 132-instruction evaluation corpus (`tests/test_nlu_corpus.py`,
+  `benchmarks/bench_nlu.py` → `benchmarks/results/nlu-corpus.json`):
+  English / Hindi (Devanagari) / romanized Hinglish / spelling variants /
+  ambiguous requests. Deterministic-layer result: intent accuracy **1.000**
+  (111 intent-bearing cases), field accuracy **1.000** (320 checks),
+  0 crashes, 9/9 categories at 1.000.
+* Deterministic hardening: whole-word spelling correction with disclosure
+  (`pyton`→`python`, `beginers`→`beginners`, …), difficulty synonyms and
+  ranges (`fundamentals`, `novice`, `beginners then advanced`),
+  Hinglish romanization (`mujhe … chahiye`, `banao`, `sawal jawab`), "C
+  plus plus"/"C sharp" language aliases, "go programming" disambiguation,
+  ML taxonomy, history/polity domain, MCQ/trivia/FAQ record types, coding
+  problems/solutions phrasing, "high quality" → strict profile (disclosed),
+  subject-word priority over record-shape words, record-type priority
+  (explicit spec > coding phrase > enumeration > noun scan).
+* Docs: `docs/nlu.md` (architecture, JSON contract, honesty contract,
+  configuration, honest model statement), configuration.md `ai` section.
+
+### Honesty (explicit)
+* No LLM API key and no downloadable local model weights exist in this
+  development environment, so **no real model was exercised**. The AI
+  provider path is verified end-to-end against real local HTTP servers
+  speaking the actual OpenAI wire format (`tests/test_nlu_e2e_http.py`) and
+  through the full httpx client stack (`tests/test_nlu_providers.py`).
+  The corpus metrics above measure the deterministic layer — which is
+  exactly what runs when no provider is reachable — plus scripted
+  mapping-layer tests; nothing claims real-model accuracy.
+* `planner_meta.mode == "ai"` only after a real completion + strict schema
+  validation; every deterministic fallback records `fallback_reason`;
+  invalid AI JSON never reaches the engine; ambiguous requests are flagged
+  (`missing_topic`) or clarified, never invented.
+
 ## v0.6.0 (2026-12-23)
 
 Final upgrade mission: structured planner, dataset/source separation,
