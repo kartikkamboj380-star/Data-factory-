@@ -1,0 +1,682 @@
+{
+ "engine": "datafactory.agent.nlu.local (layered NLU, no LLM)",
+ "fixture_file": "data/nlu_requests.jsonl",
+ "counts": {
+  "all": 236,
+  "test": 89,
+  "dev": 63,
+  "train": 64
+ },
+ "held_out_test": {
+  "fixtures": 89,
+  "request_exact_accuracy": 1.0,
+  "categorical": {
+   "programming_language": {
+    "n": 44,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "c#": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 7
+     },
+     "c++": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     },
+     "go": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     },
+     "java": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     },
+     "javascript": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 5
+     },
+     "python": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 11
+     },
+     "rust": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 5
+     },
+     "sql": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     }
+    }
+   },
+   "quality_profile": {
+    "n": 1,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "high": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     }
+    }
+   },
+   "task": {
+    "n": 53,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "create_dataset": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 53
+     }
+    }
+   },
+   "topic": {
+    "n": 74,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "cpp": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     },
+     "csharp": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 7
+     },
+     "cybersecurity": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 2
+     },
+     "data-science": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 2
+     },
+     "general-knowledge": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 7
+     },
+     "go": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     },
+     "history": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 2
+     },
+     "indian-gk": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 5
+     },
+     "java": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     },
+     "javascript": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 5
+     },
+     "machine-learning": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 2
+     },
+     "math": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 2
+     },
+     "python": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 16
+     },
+     "rust": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 5
+     },
+     "sql": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 4
+     }
+    }
+   }
+  },
+  "set_valued": {
+   "content_types": {
+    "n": 6,
+    "micro_precision": 1.0,
+    "micro_recall": 1.0,
+    "micro_f1": 1.0,
+    "exact_set_accuracy": 1.0,
+    "items_gold": 10,
+    "items_pred": 10,
+    "items_correct": 10
+   },
+   "difficulty": {
+    "n": 50,
+    "micro_precision": 1.0,
+    "micro_recall": 1.0,
+    "micro_f1": 1.0,
+    "exact_set_accuracy": 1.0,
+    "items_gold": 91,
+    "items_pred": 91,
+    "items_correct": 91
+   },
+   "natural_languages": {
+    "n": 1,
+    "micro_precision": 1.0,
+    "micro_recall": 1.0,
+    "micro_f1": 1.0,
+    "exact_set_accuracy": 1.0,
+    "items_gold": 1,
+    "items_pred": 1,
+    "items_correct": 1
+   }
+  },
+  "clarification": {
+   "n": 7,
+   "accuracy": 1.0
+  },
+  "exclusion_capture": {
+   "n": 1,
+   "accuracy": 1.0
+  },
+  "mismatch_count": 0,
+  "mismatches": []
+ },
+ "stress_unseen_paraphrases": {
+  "fixtures": 20,
+  "request_exact_accuracy": 0.95,
+  "categorical": {
+   "topic": {
+    "n": 17,
+    "accuracy": 0.941,
+    "macro_precision": 1.0,
+    "macro_recall": 0.985,
+    "macro_f1": 0.992,
+    "per_class": {
+     "cpp": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     },
+     "data-science": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     },
+     "java": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     },
+     "python": {
+      "precision": 1.0,
+      "recall": 0.909,
+      "f1": 0.952,
+      "support": 11
+     },
+     "rust": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 2
+     },
+     "sql": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     }
+    }
+   }
+  },
+  "set_valued": {
+   "content_types": {
+    "n": 2,
+    "micro_precision": 1.0,
+    "micro_recall": 1.0,
+    "micro_f1": 1.0,
+    "exact_set_accuracy": 1.0,
+    "items_gold": 2,
+    "items_pred": 2,
+    "items_correct": 2
+   },
+   "difficulty": {
+    "n": 4,
+    "micro_precision": 1.0,
+    "micro_recall": 1.0,
+    "micro_f1": 1.0,
+    "exact_set_accuracy": 1.0,
+    "items_gold": 7,
+    "items_pred": 7,
+    "items_correct": 7
+   }
+  },
+  "clarification": {
+   "n": 1,
+   "accuracy": 1.0
+  },
+  "exclusion_capture": {
+   "n": 1,
+   "accuracy": 1.0
+  },
+  "mismatch_count": 1,
+  "mismatches": [
+   {
+    "id": "req-0224",
+    "text": "\u092a\u093e\u092f\u0925\u09290n ka data",
+    "split": "stress",
+    "group": "stress",
+    "problems": [
+     "topic: gold='python' pred=''"
+    ]
+   }
+  ]
+ },
+ "all_fixtures": {
+  "fixtures": 236,
+  "request_exact_accuracy": 0.966,
+  "categorical": {
+   "programming_language": {
+    "n": 127,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "c#": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 18
+     },
+     "c++": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 12
+     },
+     "go": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 12
+     },
+     "java": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 12
+     },
+     "javascript": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 13
+     },
+     "python": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 32
+     },
+     "rust": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 16
+     },
+     "sql": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 12
+     }
+    }
+   },
+   "quality_profile": {
+    "n": 1,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "high": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     }
+    }
+   },
+   "region": {
+    "n": 1,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "IN": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     }
+    }
+   },
+   "target_size": {
+    "n": 2,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "2 GB": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     },
+     "500 MB": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 1
+     }
+    }
+   },
+   "task": {
+    "n": 157,
+    "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "create_dataset": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 157
+     }
+    }
+   },
+   "topic": {
+    "n": 218,
+    "accuracy": 0.972,
+    "macro_precision": 0.991,
+    "macro_recall": 0.965,
+    "macro_f1": 0.977,
+    "per_class": {
+     "cpp": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 14
+     },
+     "csharp": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 18
+     },
+     "cybersecurity": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 6
+     },
+     "data-science": {
+      "precision": 1.0,
+      "recall": 0.875,
+      "f1": 0.933,
+      "support": 8
+     },
+     "general-knowledge": {
+      "precision": 0.882,
+      "recall": 1.0,
+      "f1": 0.938,
+      "support": 15
+     },
+     "go": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 12
+     },
+     "history": {
+      "precision": 1.0,
+      "recall": 0.857,
+      "f1": 0.923,
+      "support": 7
+     },
+     "indian-gk": {
+      "precision": 1.0,
+      "recall": 0.933,
+      "f1": 0.966,
+      "support": 15
+     },
+     "java": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 13
+     },
+     "javascript": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 13
+     },
+     "machine-learning": {
+      "precision": 1.0,
+      "recall": 0.857,
+      "f1": 0.923,
+      "support": 7
+     },
+     "math": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 6
+     },
+     "python": {
+      "precision": 0.979,
+      "recall": 0.959,
+      "f1": 0.969,
+      "support": 49
+     },
+     "rust": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 19
+     },
+     "sql": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "support": 13
+     }
+    }
+   }
+  },
+  "set_valued": {
+   "content_types": {
+    "n": 14,
+    "micro_precision": 0.885,
+    "micro_recall": 1.0,
+    "micro_f1": 0.939,
+    "exact_set_accuracy": 0.857,
+    "items_gold": 23,
+    "items_pred": 26,
+    "items_correct": 23
+   },
+   "difficulty": {
+    "n": 152,
+    "micro_precision": 1.0,
+    "micro_recall": 0.997,
+    "micro_f1": 0.998,
+    "exact_set_accuracy": 0.993,
+    "items_gold": 314,
+    "items_pred": 313,
+    "items_correct": 313
+   },
+   "natural_languages": {
+    "n": 2,
+    "micro_precision": 1.0,
+    "micro_recall": 1.0,
+    "micro_f1": 1.0,
+    "exact_set_accuracy": 1.0,
+    "items_gold": 3,
+    "items_pred": 3,
+    "items_correct": 3
+   }
+  },
+  "clarification": {
+   "n": 8,
+   "accuracy": 1.0
+  },
+  "exclusion_capture": {
+   "n": 2,
+   "accuracy": 1.0
+  },
+  "mismatch_count": 8,
+  "mismatches": [
+   {
+    "id": "req-0171",
+    "text": "data sience python tutorals for biginers",
+    "split": "train",
+    "group": "typos",
+    "problems": [
+     "topic: gold='data-science' pred='python'"
+    ]
+   },
+   {
+    "id": "req-0172",
+    "text": "machin learning examles advenced",
+    "split": "dev",
+    "group": "typos",
+    "problems": [
+     "topic: gold='machine-learning' pred=''"
+    ]
+   },
+   {
+    "id": "req-0174",
+    "text": "indian ggk current affairs data",
+    "split": "train",
+    "group": "typos",
+    "problems": [
+     "topic: gold='indian-gk' pred='general-knowledge'"
+    ]
+   },
+   {
+    "id": "req-0176",
+    "text": "advanced to beginner python dataset",
+    "split": "dev",
+    "group": "word_order",
+    "problems": [
+     "difficulty: gold=['advanced', 'beginner', 'intermediate'] pred=['advanced', 'beginner']"
+    ]
+   },
+   {
+    "id": "req-0184",
+    "text": "Python interview questions and answers",
+    "split": "train",
+    "group": "content_types",
+    "problems": [
+     "topic: gold='python' pred='interview-prep'",
+     "content_types: gold=['answers', 'questions'] pred=['answers', 'coding_questions', 'questions']"
+    ]
+   },
+   {
+    "id": "req-0185",
+    "text": "Python MCQ questions for practice",
+    "split": "dev",
+    "group": "content_types",
+    "problems": [
+     "content_types: gold=['mcq'] pred=['coding_questions', 'exercises', 'mcq']"
+    ]
+   },
+   {
+    "id": "req-0191",
+    "text": "history facts and explanations for beginners",
+    "split": "train",
+    "group": "content_types",
+    "problems": [
+     "topic: gold='history' pred='general-knowledge'"
+    ]
+   },
+   {
+    "id": "req-0224",
+    "text": "\u092a\u093e\u092f\u0925\u09290n ka data",
+    "split": "stress",
+    "group": "stress",
+    "problems": [
+     "topic: gold='python' pred=''"
+    ]
+   }
+  ]
+ },
+ "note": "evaluation only - no classifier is trained, so no test leakage is possible; train/dev/test splits are kept for a future learned layer"
+}

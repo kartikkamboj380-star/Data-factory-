@@ -70,15 +70,27 @@ def test_full_pipeline_local(local_site, tmp_path):
     assert (export_dir / "hf" / "README.md").exists()
     assert (export_dir / "hf" / "dataset_info.json").exists()
 
-    # every exported record has provenance + verdict
+    # every dataset row is CLEAN; provenance + verdict live in source.jsonl
     lines = (export_dir / "data-00000.jsonl").read_text().splitlines()
     assert lines
     for line in lines:
         rec = json.loads(line)
-        assert rec["source_url"].startswith("http")
-        assert rec["verdict"] in ("VERIFIED", "LIKELY", "UNCERTAIN",
-                                  "INVALID", "NOT_RUN")
         assert rec["id"]
+        assert "source_url" not in rec and "verdict" not in rec
+        assert "source" not in rec and "quality" not in rec
+        assert rec["origin"] in ("collected", "synthetic")
+    src_lines = (export_dir / "source-00000.jsonl").read_text().splitlines()
+    assert len(src_lines) == len(lines)
+    dataset_ids = {json.loads(line)["id"] for line in lines}
+    source_ids = set()
+    for line in src_lines:
+        srow = json.loads(line)
+        assert srow["verdict"] in ("VERIFIED", "LIKELY", "UNCERTAIN",
+                                   "INVALID", "NOT_RUN")
+        assert srow["sources"], "externally sourced records carry provenance"
+        assert srow["sources"][0]["url"].startswith("http")
+        source_ids.add(srow["id"])
+    assert dataset_ids == source_ids, "dataset/source ids must reconcile"
 
     # verification summary present
     ver = manifest["quality"]["verification"]

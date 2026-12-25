@@ -65,6 +65,13 @@ def _rows(result: dict) -> list[dict]:
         return [json.loads(line) for line in fh]
 
 
+def _source_rows(result: dict) -> list[dict]:
+    """The provenance sidecar (source-00000.jsonl), keyed by record id."""
+    path = f"{result['export_dir']}/source-00000.jsonl"
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
 def _load(result: dict, name: str) -> dict:
     with open(f"{result['export_dir']}/{name}", encoding="utf-8") as fh:
         return json.load(fh)
@@ -73,7 +80,9 @@ def _load(result: dict, name: str) -> dict:
 def test_unknown_license_is_quarantined_by_default(tmp_path):
     records = [_rec(1), _rec(2, license=""), _rec(3, license="")]
     result, _ = _export(tmp_path, records)
-    assert [r["license"] for r in _rows(result)] == ["MIT"]
+    # dataset rows carry no license at all; the sidecar declares MIT only
+    assert all("license" not in r for r in _rows(result))
+    assert [s["license"] for s in _source_rows(result)] == ["MIT"]
     assert "--include-unknown-license" in result["license_note"]
     report = _load(result, "quarantine_report.json")
     unknown = report["export"]["license_unknown"]
@@ -87,8 +96,8 @@ def test_unknown_license_can_be_kept_but_is_flagged(tmp_path):
 
     result, _ = _export(tmp_path, [_rec(1), _rec(2, license="")],
                         configure=allow)
-    flags = {r["license"]: r["trust"]["license"]["redistributable"]
-             for r in _rows(result)}
+    flags = {s["license"]: s["trust"]["license"]["redistributable"]
+             for s in _source_rows(result)}
     assert flags == {"MIT": True, "": False}
 
 
@@ -137,7 +146,8 @@ def test_budget_is_shared_between_projects(tmp_path):
     records = [_rec(i, repo="big/project") for i in range(40)]
     records += [_rec(i, repo=f"small/p{i}") for i in range(5)]
     result, _ = _export(tmp_path, records, target=24_000)
-    exported = [r["source_id"] for r in _rows(result)]
+    exported = [s["sources"][0]["repository_or_dataset"]
+                for s in _source_rows(result)]
     assert {f"small/p{i}" for i in range(5)} <= set(exported)
     assert result["budget_skipped_records"] > 0
     size = sum(p.stat().st_size for p in
@@ -166,12 +176,13 @@ def test_splits_group_projects_and_are_deterministic(tmp_path):
     assert set(result["splits"]) == {"train", "validation", "test"}
     assert sum(result["splits"].values()) == result["records_exported"]
     where: dict[str, set[str]] = {}
+    repo_of_id = {r.id: r.source_id for r in records}
     for split in result["splits"]:
         path = f"{result['export_dir']}/hf/data/{split}-00000.jsonl"
         with open(path, encoding="utf-8") as fh:
             for line in fh:
-                where.setdefault(json.loads(line)["source_id"],
-                                 set()).add(split)
+                repo = repo_of_id[json.loads(line)["id"]]
+                where.setdefault(repo, set()).add(split)
     assert all(len(splits) == 1 for splits in where.values())
     assert [split_for(r, [0.5, 0.25, 0.25]) for r in records] == [
         next(iter(where[r.source_id])) for r in records]

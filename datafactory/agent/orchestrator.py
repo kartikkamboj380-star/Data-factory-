@@ -33,6 +33,7 @@ from typing import Any
 
 from .. import __version__ as _ENGINE_VERSION
 from ..clean import CleanPipeline
+from ..clean.pipeline import CleanResult
 from ..collect.fetcher import AsyncFetcher
 from ..config import Config
 from ..discovery import (
@@ -46,13 +47,13 @@ from ..export.dataset import ExportOutcome, export_dataset, provider_report
 from ..export.hf import SplitWriter, write_attributions, write_hf_layout
 from ..export.manifest import build_manifest, target_reached, write_manifest
 from ..export.quarantine import ReasonReport
-from ..export.writers import make_writer
+from ..export.writers import SourceJsonlWriter, make_writer
 from ..extract import extract_records_from_raw
 from ..licensing import normalize_license
 from ..quality import Verifier, admission_check, policy_from_config
 from ..quality.language import LANGUAGE_SCRIPT
 from ..records import Record, Stage
-from ..report.metrics import Metrics
+from ..report.metrics import Metrics, reconcile_provenance
 from ..storage import (
     DedupIndex,
     JobState,
@@ -67,7 +68,8 @@ from ..storage import (
 )
 from ..storage.cache import ContentAddressedCache
 from ..util import human_size, now_iso, parse_size
-from .llm import LLMClient, build_llm
+from .llm import LLMClient, build_llm, chat_with_retry
+from ..util import atomic_write_json, atomic_write_text
 from .planner import Plan, apply_config_overrides, build_plan
 from .tools import TOOL_SCHEMAS, ToolExecutor
 
@@ -110,6 +112,8 @@ class Orchestrator:
         self._pending_urls: set[str] = set()
         self._budget_hit = False
         self._provider_results: dict[str, str] = {}
+        self._split_ids: dict[str, list[str]] = {}
+        self._split_groups: dict[str, str] = {}
         self.metrics = Metrics()
         self.run_id = uuid.uuid4().hex[:12]
         self.engine_version = _ENGINE_VERSION
@@ -188,7 +192,11 @@ class Orchestrator:
         if self.cfg.hardware_mode == "auto" \
                 and self.cfg.collect.batch_size == 200:
             self.cfg.collect.batch_size = prof.recommended_batch_size
-        if prof.effective_mode == "cpu" and self.cfg.hardware_mode == "gpu":
+        if self.cfg.workers:
+            # explicit --workers override: crawl concurrency + queues
+            self.cfg.crawl.concurrency = max(2, self.cfg.workers)
+        if prof.effective_mode == "cpu" and self.cfg.hardware_mode in (
+                "gpu", "hybrid"):
             self.state.log_event(
                 "WARN", "GPU requested but not available; running on CPU")
         self.metrics.bump("hardware_mode", 0)
@@ -231,6 +239,14 @@ class Orchestrator:
     async def _refine_plan_with_llm(self) -> None:
         if self.llm is None or self.plan is None:
             return
+        # reuse a previously refined plan? keyed by normalized request +
+        # planner/taxonomy version so taxonomy changes invalidate it
+        cache_key = (f"{self.plan.normalized_request}|{self.plan.topic}|"
+                     f"{self.plan.planner_meta.get('taxonomy_version', '')}"
+                     f"|{self.engine_version}")
+        if self.cfg.llm.cache_plans and self._load_plan_cache(cache_key):
+            log.info("LLM plan refinement loaded from cache")
+            return
         executor = ToolExecutor(self.plan, self.state,
                                 progress_fn=self._agent_progress)
         messages = [
@@ -242,7 +258,11 @@ class Orchestrator:
         ]
         try:
             for _ in range(8):
-                resp = await self.llm.chat(messages, tools=TOOL_SCHEMAS)
+                resp = await chat_with_retry(
+                    self.llm, messages, tools=TOOL_SCHEMAS,
+                    timeout_seconds=self.cfg.llm.timeout_seconds,
+                    max_retries=self.cfg.llm.max_retries,
+                    max_response_bytes=self.cfg.llm.max_response_bytes)
                 if resp.tool_calls:
                     for tc in resp.tool_calls:
                         result = await executor.execute(tc.name, tc.arguments)
@@ -268,10 +288,54 @@ class Orchestrator:
                 if executor.finished:
                     log.info("LLM finished plan refinement")
                     break
+            # record how this plan was produced (mission §1A.B)
+            self.plan.planner_meta["llm_assisted"] = True
+            self.plan.planner_meta["mode"] = (
+                "llm_assisted" if not getattr(self.plan, "field_evidence",
+                                              {})
+                else "hybrid")
+            self.plan.planner_meta["llm_audit"] = executor.audit_log[-20:]
+            if self.cfg.llm.cache_plans:
+                self._save_plan_cache(cache_key)
         except Exception as exc:  # noqa: BLE001 - LLM is optional refinement
             self._note_error(f"llm_refine_failed:{type(exc).__name__}")
             log.warning("LLM plan refinement failed (%s); using "
                         "deterministic plan", exc)
+
+    def _plan_cache_path(self) -> Path:
+        return self.workdir / "plan_cache.json"
+
+    def _load_plan_cache(self, key: str) -> bool:
+        path = self._plan_cache_path()
+        if not path.exists():
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        entry = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(entry, dict):
+            return False
+        try:
+            restored = Plan.from_dict(entry)
+        except (TypeError, ValueError):
+            return False
+        self.plan = restored
+        return True
+
+    def _save_plan_cache(self, key: str) -> None:
+        path = self._plan_cache_path()
+        try:
+            data = {}
+            if path.exists():
+                data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+            data = {k: v for k, v in list(data.items())[:20]}  # bounded cache
+            data[key] = self.plan.to_dict()
+            atomic_write_json(path, data)
+        except (OSError, json.JSONDecodeError, TypeError) as exc:
+            log.warning("plan cache not saved: %s", exc)
 
     def _agent_progress(self) -> dict[str, Any]:
         return {
@@ -303,7 +367,18 @@ class Orchestrator:
 
         if self.plan is None:
             self.state.set_phase(Phase.PLANNING)
-            self.plan = build_plan(self.instruction, self.cfg)
+            # AI NLU is the primary understanding path when configured;
+            # build_plan_auto records any fallback honestly in planner_meta.
+            from .nlu.planner import (PlanningClarificationNeeded,
+                                      build_plan_auto)
+            plan, outcome = await build_plan_auto(self.instruction, self.cfg)
+            if plan is None:
+                self.state.log_event(
+                    "INFO", "clarification needed: "
+                            f"{outcome.clarification_question}")
+                raise PlanningClarificationNeeded(
+                    outcome.clarification_question, outcome)
+            self.plan = plan
             await self._refine_plan_with_llm()
         assert self.plan is not None
         # operator config always wins over a persisted plan (resume support)
@@ -387,7 +462,10 @@ class Orchestrator:
                                               self.plan.dataset_type),
                 min_relevance=cfg.quality.min_relevance,
                 record_types=getattr(self.plan, "record_types", []),
-                difficulty=getattr(self.plan, "difficulty", ""),
+                # a difficulty RANGE ("beginner-to-expert") must not
+                # force-label every record: only a single level focuses
+                difficulty=(self.plan.difficulty
+                            if "," not in (self.plan.difficulty or "") else ""),
                 topic_language=language,
                 natural_languages=(getattr(self.plan, "languages", "")
                                    or "").split(","),
@@ -828,6 +906,9 @@ class Orchestrator:
         adapter = cfg.export.adapter_format
         writers = [make_writer(f, staging, "data", cfg.shard_bytes,
                                adapter=adapter) for f in formats]
+        # v0.6: the provenance sidecar (source.jsonl) — one row per exported
+        # record, never counted against the dataset byte budget
+        source_writer = SourceJsonlWriter(staging, cfg.shard_bytes)
         hf_splits = (SplitWriter(staging / "hf" / "data")
                      if cfg.export.hf_compatible else None)
 
@@ -857,10 +938,13 @@ class Orchestrator:
             lambda: iter_stage_records(self.workdir, export_stage), writers,
             admit=_admit, budget=budget, adapter=adapter,
             split_ratios=cfg.export.split_ratios,
-            split_seed=cfg.export.split_seed, split_writer=hf_splits)
+            split_seed=cfg.export.split_seed, split_writer=hf_splits,
+            source_writer=source_writer, split_ids=self._split_ids,
+            group_map=self._split_groups)
         export_files: dict[str, list] = {}
         for fmt, w in zip(formats, writers):
             export_files[fmt] = await asyncio.to_thread(w.close)
+        source_files = await asyncio.to_thread(source_writer.close)
         if hf_splits is not None:
             hf_splits.close()
 
@@ -908,6 +992,8 @@ class Orchestrator:
             reconciliation = {"ledger_records": n_exported, "matches": None,
                               "note": "not recounted: no jsonl output"}
             self.metrics.reconcile = reconciliation
+        # ---- provenance reconciliation: dataset ids <-> source.jsonl ids
+        provenance = await asyncio.to_thread(reconcile_provenance, staging)
         self.metrics.invariant_violations = self.metrics.check_invariants()
         await asyncio.to_thread(self.metrics.write_json,
                                 staging / "metrics.json")
@@ -929,6 +1015,8 @@ class Orchestrator:
             export_files=export_files,
             licenses=dict(outcome.licenses),
             splits=dict(outcome.splits),
+            source_files=source_files,
+            provenance=provenance,
             extra={
                 "run_id": self.run_id,
                 "engine_version": self.engine_version,
@@ -986,6 +1074,10 @@ class Orchestrator:
                                 if k != "unknown"}},
                             hf_splits, outcome.attributions, adapter)
 
+        # ---- v0.6 export layout: splits.json, dataset card, quarantine
+        await asyncio.to_thread(self._write_export_extras, staging, outcome,
+                                report_data, provenance)
+
         # ---- finalize: point the manifest at the final paths, then swap
         def _final(path: str) -> str:
             return str(export_root / Path(path).relative_to(staging_root))
@@ -993,9 +1085,15 @@ class Orchestrator:
         for files in manifest["files"].values():
             for entry in files:
                 entry["path"] = _final(entry["path"])
+        for entry in manifest.get("source_files", []):
+            entry["path"] = _final(entry["path"])
         manifest["file_checksums_sha256"] = {
             _final(path): digest
             for path, digest in manifest["file_checksums_sha256"].items()}
+        manifest["source_checksums_sha256"] = {
+            _final(path): digest
+            for path, digest in manifest.get("source_checksums_sha256",
+                                             {}).items()}
         write_manifest(manifest, staging)
         self._publish_export(staging_root, export_root)
 
@@ -1011,9 +1109,11 @@ class Orchestrator:
                 "config": self.cfg.to_dict(),
                 "plan": self.plan.to_dict() if hasattr(self.plan,
                                                       "to_dict") else {},
+                "structured_plan": (self.plan.structured()
+                                    if hasattr(self.plan, "structured")
+                                    else {}),
             }
-            cfg_path.write_text(json.dumps(effective, ensure_ascii=False,
-                                           indent=2, default=str))
+            atomic_write_json(cfg_path, effective)
         except (OSError, TypeError) as exc:
             self.state.log_event("WARN",
                                  f"effective config not saved: {exc}")
@@ -1060,6 +1160,73 @@ class Orchestrator:
             os.replace(export_root, previous)
         os.replace(staging_root, export_root)
         shutil.rmtree(previous, ignore_errors=True)
+
+    def _write_export_extras(self, staging: Path, outcome: ExportOutcome,
+                             quarantine_report: dict[str, Any],
+                             provenance: dict[str, Any]) -> None:
+        """Write the v0.6 export-layout side files (mission §2 layout).
+
+        * ``splits.json``   - counts + per-record train/validation/test ids
+        * ``README.md``     - dataset card (what the fields mean, limitations)
+        * ``quarantine.jsonl`` - rejected/uncertain records with reason codes
+        * ``report.md``     - the run's markdown quality report
+        All writes go through the atomic helper.
+        """
+
+        counts = {s: len(ids) for s, ids in self._split_ids.items()}
+        # per-record group keys let `splits_audit` prove leak-freedom from the
+        # published files rather than from a promise about the splitter
+        rows = [{"id": rid, "split": split,
+                 "group_key": self._split_groups.get(rid, rid)}
+                for split, ids in self._split_ids.items() for rid in ids]
+        from ..export.splits import split_leakage
+        leak = split_leakage(rows)
+        atomic_write_json(staging / "splits.json", {
+            "ratios": self.cfg.export.split_ratios,
+            "seed": self.cfg.export.split_seed,
+            "grouping": ("curated=per document; named source=project; "
+                         "otherwise registrable domain"),
+            "counts": counts or {"train": outcome.exported},
+            "record_ids": {s: ids for s, ids in self._split_ids.items()},
+            "records": rows,
+            "leakage": {"leak_free": leak["leak_free"],
+                        "groups": leak["groups"],
+                        "leaked_group_count": leak["leaked_group_count"],
+                        "leaked_groups": dict(
+                            list(leak["leaked_groups"].items())[:20])},
+        })
+        atomic_write_text(staging / "README.md", _dataset_card(
+            self.plan, outcome, counts, provenance))
+        # quarantine: every considered-but-not-exported record with its
+        # reason codes — cleaning-stage rejections (rejected store) AND
+        # export-stage admissions (license policy, verdict flags, budget),
+        # so nothing is silently discarded. Compact rows; full records stay
+        # in the workdir stores for audit/revalidation.
+        if outcome.quarantined:
+            with open(staging / "quarantine.jsonl", "w",
+                      encoding="utf-8", newline="") as fh:
+                for rec in iter_stage_records(self.workdir, "rejected"):
+                    reasons = (rec.checks.get("reject_reasons")
+                               or rec.verdict_reasons or ["unknown_reason"])
+                    fh.write(json.dumps({
+                        "id": rec.id,
+                        "record_type": rec.record_type,
+                        "topic": rec.topic[:120],
+                        "verdict": rec.verdict,
+                        "reason_codes": reasons,
+                        "origin": rec.origin,
+                    }, ensure_ascii=False) + "\n")
+                for row in outcome.quarantined_rows:
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        # the run report alongside the dataset
+        try:
+            from ..report.progress import build_report_markdown
+            md = build_report_markdown(self.workdir)
+            if md:
+                atomic_write_text(staging / "report.md", md)
+        except (OSError, ValueError) as exc:
+            log.warning("report.md not written: %s", exc)
+        _ = quarantine_report  # counts already in manifest.quarantine_reasons
 
     def _quarantine_report(self, outcome: ExportOutcome,
                            cleaning_stats: dict[str, int]) -> dict[str, Any]:
@@ -1270,3 +1437,84 @@ def _trim_meta(meta: dict[str, Any]) -> dict[str, Any]:
         s = str(v)
         out[k] = s[:300]
     return out
+
+
+def _dataset_card(plan: Plan, outcome: ExportOutcome,
+                  split_counts: dict[str, int],
+                  provenance: dict[str, Any]) -> str:
+    """The dataset card written to README.md inside every export (v0.6)."""
+    prov = provenance or {}
+    sep = "OK" if prov.get("separation_ok") else "CHECK manifest.provenance"
+    types = ", ".join(f"{k}: {v}" for k, v in
+                      outcome.record_types.most_common(8)) or "-"
+    verdicts = ", ".join(f"{k}: {v}" for k, v in
+                         outcome.verdicts.most_common(6)) or "-"
+    licenses = ", ".join(f"{k}: {v}" for k, v in
+                         outcome.licenses.most_common(8)) or "unknown"
+    langs = ", ".join(f"{k}: {v}" for k, v in
+                      outcome.languages.most_common(8)) or "-"
+    subs = plan.subtopics or []
+    lines = [
+        f"# {plan.dataset_name}",
+        "",
+        f"**Topic:** {plan.topic_label or plan.topic}  ",
+        f"**Dataset type:** {plan.dataset_type}  ",
+        f"**Programming language:** {plan.language or 'n/a'}  ",
+        f"**Region:** {plan.region or 'n/a'}  ",
+        f"**Natural-language scope:** {plan.languages or 'any'}  ",
+        f"**Difficulty:** {plan.difficulty or 'unrestricted'}  ",
+        f"**Purpose:** {plan.purpose or 'n/a'}",
+        "",
+        "Collected, cleaned, deduplicated and evaluated by DATA FACTORY.",
+        "",
+        "## Layout",
+        "",
+        "| file | contents |",
+        "|---|---|",
+        "| `data-*.jsonl` | **clean training rows only** (id + content + "
+        "task labels) — no source URLs, licenses or quality metadata |",
+        "| `source.jsonl` | provenance for every dataset record, keyed by "
+        "the same stable `id` (provider, URL, license, retrieval, verdict "
+        "evidence) |",
+        "| `splits.json` | per-record train/validation/test assignment |",
+        "| `quarantine.jsonl` | rejected/uncertain records with reason "
+        "codes |",
+        "| `manifest.json` | counts, checksums, reconciliation |",
+        "| `report.md` | quality and execution report |",
+        "| `ATTRIBUTIONS.tsv` | per-source URL + license + record count |",
+        "",
+        f"Provenance reconciliation: **{sep}** "
+        f"({prov.get('dataset_records', 0)} dataset records, "
+        f"{prov.get('source_records', 0)} provenance rows, "
+        f"{prov.get('missing_provenance_count', 0)} missing, "
+        f"{prov.get('orphan_source_count', 0)} orphan)",
+        "",
+        "## Contents",
+        "",
+        f"- records: {outcome.exported}",
+        f"- splits: {split_counts or {'train': outcome.exported}}",
+        f"- record types: {types}",
+        f"- verdicts: {verdicts}",
+        f"- licenses: {licenses}",
+        f"- languages: {langs}",
+        f"- subtopics planned: {len(subs)}"
+        + (f" ({', '.join(subs[:6])}…)" if subs else ""),
+        "",
+        "## Schema",
+        "",
+        "Dataset rows (schema v3): `id`, `record_type`, `schema_version`, "
+        "`text`, `title`, `prompt`, `content`, `fields`, `topic`, "
+        "`subtopic`, `language`, `difficulty`, `region`, `content_type`, "
+        "`origin`, `created_at`. `origin` is `synthetic` for generated "
+        "records; everything else was collected from external sources and "
+        "is traceable through `source.jsonl`.",
+        "",
+        "## Limitations",
+        "",
+        "- Quality verdicts are automated checks, not human review.",
+        "- Licenses are normalized to SPDX where possible; records with "
+        "unknown licenses are quarantined by default.",
+        "- You are responsible for confirming your rights to use this "
+        "material for your intended purpose.",
+    ]
+    return "\n".join(lines) + "\n"
