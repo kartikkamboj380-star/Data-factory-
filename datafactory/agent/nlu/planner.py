@@ -112,6 +112,9 @@ class NLUOutcome:
     ai_confidence: float = 0.0
     raw_response_chars: int = 0
     cached: bool = False
+    #: set by non-AI layers too (local NLU) so callers see one shape
+    needs_clarification: bool = False
+    extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -151,7 +154,12 @@ def apply_nlu_to_plan(plan: Plan, nlu: dict[str, Any],
     generation) which re-derive from the AI's topic/subtopics so the
     execution stays independent from the AI provider.
     """
-    ev_src = f"ai:{outcome.provider}/{outcome.model}"
+    # Evidence must say WHO understood the request.  Labelling a rule-based
+    # local NLU result "ai:" would be exactly the mislabelling the mission
+    # forbids, so the prefix follows the outcome mode.
+    origin = {"ai": "ai", "local_nlu": "local_nlu"}.get(
+        outcome.mode, "deterministic")
+    ev_src = f"{origin}:{outcome.provider}/{outcome.model}"
 
     # topic (canonical form from the model)
     if nlu.get("topic"):
@@ -351,6 +359,9 @@ class AIPlanner:
         # ---- deterministic base (machinery) + AI understanding on top
         base = parse_instruction(instruction, self.cfg)
         apply_config_overrides(base, self.cfg)
+        # set before mapping so evidence rows are attributed to the AI layer
+        # (apply_nlu_to_plan derives the "ai:"/"local_nlu:" prefix from mode)
+        outcome.mode = "ai"
         plan = apply_nlu_to_plan(base, nlu, outcome, self.cfg)
         plan.planner_meta = {
             "mode": "ai",
@@ -478,9 +489,37 @@ async def build_plan_auto(instruction: str,
     clarification question (``outcome.mode == "clarified"``).
     """
     mode = (getattr(cfg, "planner_mode", "auto") or "auto").lower()
-    if mode not in ("auto", "ai", "deterministic"):
+    if mode not in ("auto", "ai", "deterministic", "local"):
         mode = "auto"
     ai = getattr(cfg, "ai", None)
+
+    if mode in ("local", "auto") and not getattr(ai, "enabled", False) \
+            and mode != "deterministic":
+        # v0.8: the offline default is the LOCAL LAYERED NLU (language id ->
+        # normalization -> topic ontology -> slot extraction -> validated JSON
+        # contract).  It needs no API key and no model download, and it is an
+        # NLP rule/lexicon system — never described as an LLM.
+        from .local.understander import build_plan_local, to_outcome
+        plan, result = build_plan_local(instruction, cfg)
+        if plan is not None:
+            outcome = to_outcome(result)
+            outcome.fallback_reason = (
+                "AI planner not enabled (set ai.enabled=true, ai.provider "
+                "and ai.model to enable); local layered NLU used instead")
+            # keep plan.planner_meta and the outcome in exact agreement: the
+            # report, inspect and manifest all read planner_meta
+            plan.planner_meta["fallback_reason"] = outcome.fallback_reason
+            plan.planner_meta["ai_disabled"] = True
+            return plan, outcome
+        outcome = NLUOutcome(mode="local_nlu", provider="local",
+                            fallback_reason=(
+                                "local NLU could not resolve the request "
+                                "safely: " + (result.clarification_question
+                                              or "no topic evidence")))
+        if result.needs_clarification:
+            outcome.mode = "clarified"
+            outcome.clarification_question = result.clarification_question
+            raise PlanningClarificationNeeded(result.clarification_question)
 
     if mode == "deterministic" or (mode == "auto" and not getattr(
             ai, "enabled", False)):
@@ -533,5 +572,11 @@ def planner_mode_description(cfg: Config) -> str:
         model = getattr(ai, "model", "") or "(model not set)"
         return (f"AI NLU primary ({getattr(ai, 'provider', '?')}/{model}); "
                 "deterministic fallback recorded on failure")
-    return ("deterministic (default; enable ai.enabled + ai.model in config "
-            "to use the AI NLU planner)")
+    if mode == "local":
+        return ("local layered NLU (language id -> tokens -> topic ontology -> "
+                "slot extraction -> validated JSON contract); no LLM, no API "
+                "key")
+    return ("local layered NLU (language id -> tokens -> topic ontology -> "
+            "slot extraction -> validated JSON contract) by default; enable "
+            "ai.enabled + ai.model to make an LLM the primary understanding "
+            "path")

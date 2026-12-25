@@ -1260,6 +1260,33 @@ def parse_instruction(instruction: str,
         # subtopic coverage is actually executed, not just documented
         if name in ("web", "docs") and seen_queries:
             p_opts["queries"] = list(seen_queries)[:40]
+        # v0.8: the docs provider only crawls seed_urls it is given, and this
+        # planner never used to provide any — which is why the reported run
+        # logged "docs: no seed URLs configured; skipping" and exported 0.
+        # Authoritative, license-checked seeds now come from the source
+        # registry, restricted by the operator's own domain policy.
+        if name == "docs":
+            seeds_meta = authoritative_seeds(language=language, text=text,
+                                             cfg=cfg)
+            if seeds_meta["seed_urls"]:
+                p_opts["seed_urls"] = seeds_meta["seed_urls"]
+                p_opts["source_ids"] = seeds_meta["source_ids"]
+                p_opts["max_pages"] = max(int(p_opts.get("max_pages", 0)),
+                                          40)
+                notes.append(
+                    "docs seeds: " + ", ".join(seeds_meta["source_ids"])
+                    + f" ({len(seeds_meta['seed_urls'])} URLs, "
+                      "license-checked allowlist)")
+            else:
+                notes.append(
+                    "docs: no allowlisted authoritative sources for "
+                    f"language={language!r}; provider will report "
+                    "'misconfigured' instead of silently yielding 0")
+                p_opts["no_seeds_reason"] = (
+                    f"source registry has no entry for language={language!r}"
+                    " (or operator domain policy excluded them all)")
+        if name == "reference":
+            p_opts.setdefault("license_policy", "known_licenses_only")
         providers.append(ProviderPlan(
             name=name, options=p_opts,
             rationale=_rationale(name, dataset_type, language)))
@@ -1474,6 +1501,54 @@ def _rebuild_subtopic_details(plan: Plan) -> None:
             "queries": queries,
         })
     plan.subtopic_details = details
+
+
+# ----------------------------------------------------------------------
+# Authoritative source seeding (v0.8)
+# ----------------------------------------------------------------------
+def _explicit_projects(text: str) -> set[str]:
+    """Ecosystem project names the *request itself* mentions.
+
+    Used so third-party docs (pytest, mypy) can only enter the Python-language
+    dataset when the user actually scoped them — package docs must not
+    dominate a language curriculum.
+    """
+    from ..discovery.source_registry import SOURCES, _project_tokens
+    low = (text or "").lower()
+    names: set[str] = set()
+    for src_def in SOURCES:
+        for tok in _project_tokens(src_def):
+            if re.search(r"(?<![a-z0-9])" + re.escape(tok) + r"(?![a-z0-9])",
+                         low):
+                names.add(tok)
+    return names
+
+
+def authoritative_seeds(*, language: str = "", text: str = "",
+                        cfg: Config | None = None, cap: int = 40) -> dict:
+    """Seed URLs for the docs provider from the license-checked registry."""
+    from ..discovery.source_registry import (SCOPE_ECOSYSTEM, SCOPE_LANGUAGE,
+                                             SCOPE_STDLIB, allowed_domains_for,
+                                             seed_urls, sources_for)
+    empty = {"seed_urls": [], "source_ids": [], "allowed_domains": []}
+    lang = (language or "").strip().lower()
+    if lang not in {"python", "cpython", "python3"}:
+        # the registry currently curates Python sources only; other languages
+        # must not silently inherit Python seeds
+        return empty
+    projects = _explicit_projects(text)
+    scopes = [SCOPE_LANGUAGE, SCOPE_STDLIB]
+    if projects:
+        scopes.append(SCOPE_ECOSYSTEM)
+    sources = sources_for(scopes=scopes, language="python",
+                          explicit_projects=projects)
+    allow = list(getattr(cfg.crawl, "allowed_domains", []) or []) if cfg else []
+    deny = list(getattr(cfg.crawl, "blocked_domains", []) or []) if cfg else []
+    urls = seed_urls(sources, cap=cap, allow_domains=allow, deny_domains=deny)
+    return {"seed_urls": urls,
+            "source_ids": [s.source_id for s in sources],
+            "allowed_domains": allowed_domains_for(sources),
+            "explicit_projects": sorted(projects)}
 
 
 def build_plan(instruction: str, cfg: Config) -> Plan:

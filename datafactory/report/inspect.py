@@ -16,6 +16,7 @@ from typing import Any
 from ..records import Record, record_from_json
 from ..schemas import validate_record
 from ..util import human_size
+from .ledger import build_ledger, reconcile, summarize
 
 JSON_SUFFIXES = {".jsonl"}
 
@@ -70,12 +71,19 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
 
     # v0.6: dataset shards only (source-*/quarantine are separate contracts)
     records, malformed, adapter_rows = _iter_records(d)
-    verdicts = Counter(r.verdict for r in records)
     types = Counter(r.record_type or "document" for r in records)
     topics = Counter((r.topic or "general")[:40] for r in records)
-    licenses = Counter(r.license.strip() or "unknown" for r in records)
-    providers = Counter(r.source_provider or "unknown" for r in records)
-    difficulties = Counter(r.difficulty or "unlabeled" for r in records)
+    # THE CANONICAL LEDGER (v0.8).  Dataset rows deliberately carry no
+    # verdict/license/provider — those live in source-*.jsonl.  Counting them
+    # off the clean rows is what made inspect report "PENDING / unknown
+    # provider / unknown license" while the sidecar and the report were
+    # correct.  Join by id instead; see datafactory/report/ledger.py.
+    ledger = build_ledger(d)
+    stats = summarize(ledger)
+    verdicts = Counter(stats["verdicts"])
+    licenses = Counter(stats["licenses"])
+    providers = Counter(stats["providers"])
+    difficulties = Counter(stats["difficulties"])
     issues = Counter()
     # adapter rows are model-facing views; the schema applies to canonical ones
     for r in (records if not adapter_rows else []):
@@ -119,6 +127,24 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
         from .metrics import reconcile_provenance
         result["provenance"] = reconcile_provenance(d)
         result["provenance_ok"] = result["provenance"]["separation_ok"]
+    # v0.8: state comes from the joined ledger; prove it here so a reader can
+    # see WHERE the numbers came from, and that no record was left unjoined.
+    result["verdict_source"] = ("ledger(data+source join)"
+                                if any(d.glob("source-*.jsonl"))
+                                else "dataset rows (no provenance sidecar)")
+    result["ledger"] = {
+        "joined_records": stats["records"],
+        "corroborated_records": stats["corroborated_records"],
+        "with_declared_license": stats["with_declared_license"],
+        "quarantined": sum(1 for e in ledger.values() if e.quarantined),
+        "quarantine_reasons": stats["quarantine_reasons"],
+        "license_status": stats["license_status"],
+    }
+    rec = reconcile(ledger)
+    result["ledger_ok"] = rec["ok"]
+    result["ledger_checks"] = rec["checks"]
+    if not rec["ok"]:
+        result["ledger_problems"] = rec["problems"]
     return result
 
 

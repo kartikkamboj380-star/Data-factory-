@@ -293,16 +293,32 @@ def test_cache_disabled_calls_provider_every_time(tmp_path):
 
 
 # ------------------------------------------------------------ build_plan_auto
-def test_build_plan_auto_disabled_config_is_honest_deterministic(tmp_path):
+def test_build_plan_auto_disabled_config_is_honest_offline(tmp_path):
+    """No AI configured -> the LOCAL layered NLU runs and says so.
+
+    Updated with intent when the offline default became ``local_nlu``: the
+    request must be understood without an API key, and the plan must never
+    claim that a language model did the understanding.
+    """
     cfg = Config()
     cfg.workdir = str(tmp_path)
     assert cfg.ai.enabled is False
     plan, outcome = asyncio.run(build_plan_auto(
         "I want Python data beginner to advanced.", cfg))
-    assert outcome.mode == "deterministic"
+    assert outcome.mode == "local_nlu"
     assert "not enabled" in outcome.fallback_reason
-    assert plan.planner_meta["mode"] == "deterministic"
+    assert plan.planner_meta["mode"] == "local_nlu"
+    assert plan.planner_meta["llm_used"] is False
+    assert plan.planner_meta["provider"] == "local"
+    assert "ontology-" in plan.planner_meta["model"]
     assert plan.planner_meta["fallback_reason"] == outcome.fallback_reason
+    # the mission's expected understanding, without any model call
+    assert plan.topic == "Python programming"
+    assert plan.language == "python"
+    assert plan.difficulty_levels == ["beginner", "intermediate", "advanced"]
+    # the layers that ran are recorded, and fastText is disclosed honestly
+    layers = " ".join(plan.planner_meta["layers_used"])
+    assert "L1:langid" in layers and "L4:slots" in layers
 
 
 def test_build_plan_auto_deterministic_mode_never_calls_ai(tmp_path):
@@ -381,7 +397,10 @@ def test_orchestrator_raises_clarification_with_question(tmp_path):
 
 def test_planner_mode_description_states_the_truth():
     cfg = Config()
-    assert "deterministic" in planner_mode_description(cfg)
+    desc = planner_mode_description(cfg)
+    # offline default: local NLU, and the text must not imply an LLM ran
+    assert "local layered NLU" in desc
+    assert "no LLM" in desc or "enable ai.enabled" in desc
     cfg.ai.enabled = True
     cfg.ai.model = "qwen2.5:14b"
     assert "qwen2.5:14b" in planner_mode_description(cfg)
