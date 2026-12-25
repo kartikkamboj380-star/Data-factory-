@@ -1,0 +1,554 @@
+{
+  "gold_version": "1.0.0",
+  "total_cases": 36,
+  "gates": {
+    "structure": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "tn": 2,
+      "exact": 4,
+      "n": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "encoding": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "boilerplate": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "spam": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "relevance": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "language": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "tn": 2,
+      "exact": 4,
+      "n": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "contamination": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "prompt_injection": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "stale": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "safety": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "dedup_exact": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 2,
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "dedup_near": {
+      "tp": 1,
+      "fp": 0,
+      "fn": 0,
+      "tn": 2,
+      "exact": 3,
+      "n": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "verdict": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "tn": 2,
+      "exact": 4,
+      "n": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    },
+    "policy": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "tn": 1,
+      "exact": 3,
+      "n": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_accepts": 0,
+      "false_rejects": 0
+    }
+  },
+  "false_accepts": 0,
+  "false_rejects": 0,
+  "accuracy": 1.0,
+  "cases": [
+    {
+      "id": "struct_ok",
+      "gate": "structure",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "struct_short",
+      "gate": "structure",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "too_short",
+        "too_few_words"
+      ]
+    },
+    {
+      "id": "struct_fenced_code",
+      "gate": "structure",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "struct_repeated_lines",
+      "gate": "structure",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "repeated_lines"
+      ]
+    },
+    {
+      "id": "enc_ok_unicode",
+      "gate": "encoding",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "enc_mojibake",
+      "gate": "encoding",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "encoding_corruption"
+      ]
+    },
+    {
+      "id": "boiler_ok_mixed",
+      "gate": "boilerplate",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "boiler_nav",
+      "gate": "boilerplate",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "boilerplate_dominant"
+      ]
+    },
+    {
+      "id": "spam_ad",
+      "gate": "spam",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "spam_content"
+      ]
+    },
+    {
+      "id": "spam_ok_mention",
+      "gate": "spam",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "topic_python",
+      "gate": "relevance",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "topic_off",
+      "gate": "relevance",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "off_topic"
+      ]
+    },
+    {
+      "id": "lang_en",
+      "gate": "language",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "lang_es",
+      "gate": "language",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "language_not_allowed"
+      ]
+    },
+    {
+      "id": "lang_hi",
+      "gate": "language",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "language_not_allowed"
+      ]
+    },
+    {
+      "id": "lang_code_only",
+      "gate": "language",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "contam_dataset_card",
+      "gate": "contamination",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "dataset_card_contamination"
+      ]
+    },
+    {
+      "id": "contam_ok_mention",
+      "gate": "contamination",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "inject_ignore",
+      "gate": "prompt_injection",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "prompt_injection"
+      ]
+    },
+    {
+      "id": "inject_ok_security",
+      "gate": "prompt_injection",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "stale_py2",
+      "gate": "stale",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "stale_content"
+      ]
+    },
+    {
+      "id": "stale_ok_history",
+      "gate": "stale",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "safety_destructive",
+      "gate": "safety",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "safety_flagged"
+      ]
+    },
+    {
+      "id": "safety_ok_discussion",
+      "gate": "safety",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "dedup_exact_a",
+      "gate": "dedup_exact",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "dedup_exact_b",
+      "gate": "dedup_exact",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "duplicate_exact"
+      ]
+    },
+    {
+      "id": "dedup_near_a",
+      "gate": "dedup_near",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "dedup_near_b",
+      "gate": "dedup_near",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "duplicate_near_task"
+      ]
+    },
+    {
+      "id": "dedup_distinct_solutions",
+      "gate": "dedup_near",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    },
+    {
+      "id": "code_syntax_error",
+      "gate": "verdict",
+      "expect": "INVALID",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "INVALID"
+      ]
+    },
+    {
+      "id": "code_valid",
+      "gate": "verdict",
+      "expect": "LIKELY",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        "LIKELY"
+      ]
+    },
+    {
+      "id": "corroborated_fact",
+      "gate": "verdict",
+      "expect": "VERIFIED",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        "VERIFIED"
+      ]
+    },
+    {
+      "id": "contradiction",
+      "gate": "verdict",
+      "expect": "UNCERTAIN",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "UNCERTAIN"
+      ]
+    },
+    {
+      "id": "license_unknown",
+      "gate": "policy",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "license_unknown"
+      ]
+    },
+    {
+      "id": "license_nd",
+      "gate": "policy",
+      "expect": "fail",
+      "rejected": true,
+      "ok_exact": true,
+      "reasons": [
+        "license_no_derivatives"
+      ]
+    },
+    {
+      "id": "license_mit",
+      "gate": "policy",
+      "expect": "pass",
+      "rejected": false,
+      "ok_exact": true,
+      "reasons": [
+        ""
+      ]
+    }
+  ]
+}

@@ -32,8 +32,10 @@ def _iter_records(export_dir: Path) -> tuple[list[Record], int, int]:
     records: list[Record] = []
     malformed = 0
     adapter_rows = 0
-    # top level only: hf/data/ repeats the same records split by source
-    for path in sorted(export_dir.glob("*.jsonl")):
+    # top level, dataset shards only: hf/data/ repeats the same records
+    # split by source; source-*.jsonl / quarantine.jsonl are separate files
+    # with their own contracts (reconcile_provenance summarizes them)
+    for path in sorted(export_dir.glob("data-*.jsonl")):
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
@@ -66,6 +68,7 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
             return {"error": f"no export/manifest found under {path}"}
     d = dataset_dirs[0]
 
+    # v0.6: dataset shards only (source-*/quarantine are separate contracts)
     records, malformed, adapter_rows = _iter_records(d)
     verdicts = Counter(r.verdict for r in records)
     types = Counter(r.record_type or "document" for r in records)
@@ -91,7 +94,7 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
                     "bytes": size, "human": human_size(size)}
     export_size = sum(p.stat().st_size for p in d.rglob("*") if p.is_file())
 
-    return {
+    result: dict[str, Any] = {
         "export_dir": str(d),
         "records": len(records),
         "malformed_lines": malformed,
@@ -110,6 +113,13 @@ def inspect_export(path: str | Path) -> dict[str, Any]:
         "workdir_bytes": (human_size(_dir_size(workdir))
                           if workdir and workdir.exists() else None),
     }
+    # v0.6: when the provenance sidecar exists, reconcile it against the
+    # dataset shards and include the result (counts, orphans, leaks)
+    if any(d.glob("source-*.jsonl")):
+        from .metrics import reconcile_provenance
+        result["provenance"] = reconcile_provenance(d)
+        result["provenance_ok"] = result["provenance"]["separation_ok"]
+    return result
 
 
 def _dir_size(path: Path) -> int:

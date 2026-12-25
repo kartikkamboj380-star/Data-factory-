@@ -1,0 +1,53 @@
+{
+  "requests": 8,
+  "repeats": 20,
+  "median_ms_per_request": 0.428,
+  "p95_ms_per_request": 0.7,
+  "per_request": {
+    "I want a Python dataset.": {
+      "median_ms": 0.415,
+      "min_ms": 0.384,
+      "max_ms": 2.665
+    },
+    "Create an advanced C++ programming dataset.": {
+      "median_ms": 0.521,
+      "min_ms": 0.475,
+      "max_ms": 0.716
+    },
+    "Collect Indian general knowledge for AI training.": {
+      "median_ms": 0.297,
+      "min_ms": 0.287,
+      "max_ms": 0.422
+    },
+    "Build a beginner-to-expert Rust dataset with coding question": {
+      "median_ms": 0.599,
+      "min_ms": 0.54,
+      "max_ms": 0.809
+    },
+    "मुझे पायथन प्रोग्रामिंग डेटासेट चाहिए": {
+      "median_ms": 0.437,
+      "min_ms": 0.409,
+      "max_ms": 0.758
+    },
+    "Create a 500 MB Python dataset containing beginner-to-advanc": {
+      "median_ms": 0.501,
+      "min_ms": 0.434,
+      "max_ms": 0.768
+    },
+    "Create a bicycle maintenance dataset": {
+      "median_ms": 0.306,
+      "min_ms": 0.264,
+      "max_ms": 0.436
+    },
+    "Create a 10 GB C#/.NET dataset covering LINQ and ASP.NET": {
+      "median_ms": 0.277,
+      "min_ms": 0.251,
+      "max_ms": 0.332
+    }
+  },
+  "environment": {
+    "python": "3.11.2",
+    "platform": "Linux-6.1.158+-x86_64-with-glibc2.36"
+  },
+  "note": "deterministic planner; no LLM, no network, offline"
+}

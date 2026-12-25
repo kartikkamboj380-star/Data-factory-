@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from ..records import Record
-from ..schemas import export_view, to_chat_messages, to_instruction_io
+from ..schemas import (dataset_view, source_view, to_chat_messages,
+                       to_instruction_io)
 
 log = logging.getLogger("datafactory.export")
 
@@ -174,9 +175,11 @@ class ShardWriter:
 
 def _public_fields(rec: Record,
                    adapter: str = "") -> dict[str, Any] | None:
-    """Export schema: canonical v2 record (content + structured fields +
-    provenance + quality), or a fine-tuning adapter view.  None when the
-    adapter cannot represent the record: one file never mixes schemas."""
+    """Export schema: canonical v3 CLEAN dataset row (content + structured
+    fields + task labels, **no provenance**), or a fine-tuning adapter view.
+    None when the adapter cannot represent the record: one file never mixes
+    schemas.  Provenance is written separately by :class:`SourceJsonlWriter`.
+    """
     if adapter == "chat":
         return to_chat_messages(rec)
     if adapter == "instruction_io":
@@ -184,7 +187,7 @@ def _public_fields(rec: Record,
     if adapter:
         raise ValueError(f"unknown adapter format {adapter!r}; "
                          "choose 'chat' or 'instruction_io'")
-    return export_view(rec)
+    return dataset_view(rec)
 
 
 _ADAPTER_COLUMNS = {"chat": ["messages", "meta"],
@@ -209,6 +212,26 @@ class JsonlWriter(ShardWriter):
                    view: dict[str, Any]) -> tuple[str, int]:
         line = json_line(view)
         return line, len(line.encode("utf-8"))
+
+
+class SourceJsonlWriter(JsonlWriter):
+    """Provenance sidecar writer (``source.jsonl``).
+
+    One row per exported dataset record, keyed by the same stable ``id``;
+    carries provider/URL/license/retrieval/quality blocks that were removed
+    from the clean dataset rows.  Never counted against the dataset byte
+    budget — it is bookkeeping, not training content.
+    """
+
+    def __init__(self, out_dir: Path, shard_bytes: int):
+        super().__init__(out_dir, "source", shard_bytes)
+
+    def _prepared(self, record: Record,
+                  view: dict[str, Any] | None) -> tuple[Any, int] | None:
+        if self._pending is None or self._pending[0] is not record:
+            payload, size = self._serialize(record, source_view(record))
+            self._pending = (record, payload, size)
+        return self._pending[1], self._pending[2]
 
 
 class JsonWriter(ShardWriter):
@@ -239,9 +262,10 @@ class JsonWriter(ShardWriter):
 
 
 class CsvWriter(ShardWriter):
-    COLUMNS = ["id", "title", "text", "content_type", "language", "topic",
-               "source_url", "source_provider", "source_id", "license",
-               "collected_at", "verdict", "origin"]
+    # v0.6: clean dataset columns only — provenance joined back via ``id``
+    COLUMNS = ["id", "record_type", "title", "text", "content_type",
+               "language", "topic", "subtopic", "difficulty", "region",
+               "origin", "created_at"]
 
     def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
                  adapter: str = ""):
@@ -287,10 +311,9 @@ class TxtWriter(ShardWriter):
 
     def _serialize(self, record: Record,
                    view: dict[str, Any]) -> tuple[str, int]:
-        block = (f"\n\n{'=' * 70}\nID: {record.id}\n"
-                 f"SOURCE: {record.source_url}\n"
-                 f"LICENSE: {record.license or 'unknown'}\n"
-                 f"VERDICT: {record.verdict}\n{'=' * 70}\n"
+        # v0.6: the ID marker stays so records can be joined back to
+        # source.jsonl; SOURCE/LICENSE/VERDICT lines moved to the sidecar
+        block = (f"\n\n{'=' * 70}\nID: {record.id}\n{'=' * 70}\n"
                  f"{record.text}\n")
         return block, len(block.encode("utf-8"))
 
@@ -302,11 +325,10 @@ class ParquetWriter(ShardWriter):
     bound, which keeps the target size a hard cap.
     """
 
-    FIELDS = ["id", "record_type", "text", "title", "fields", "topic",
-              "subtopic", "language", "difficulty", "region",
-              "content_type", "source_url", "source_provider", "source_host",
-              "source_id", "license", "collected_at", "verdict",
-              "verdict_reasons", "quality_scores", "origin", "trust"]
+    # v0.6: clean dataset columns only — provenance joined back via ``id``
+    FIELDS = ["id", "record_type", "schema_version", "text", "title",
+              "prompt", "content", "fields", "topic", "subtopic", "language",
+              "difficulty", "region", "content_type", "origin", "created_at"]
 
     def __init__(self, out_dir: Path, basename: str, shard_bytes: int,
                  batch_rows: int = 5000, adapter: str = ""):
@@ -351,9 +373,6 @@ class ParquetWriter(ShardWriter):
     def _serialize(self, record: Record,
                    view: dict[str, Any]) -> tuple[dict[str, str], int]:
         d = dict(view)
-        if not self.adapter:
-            d.setdefault("verdict_reasons", record.verdict_reasons)
-            d.setdefault("quality_scores", record.quality_scores)
         row = {k: ("" if d.get(k) is None else
                    (json.dumps(d.get(k), ensure_ascii=False)
                     if isinstance(d.get(k), (list, dict)) else str(d.get(k))))
@@ -386,19 +405,33 @@ def make_writer(fmt: str, out_dir: Path, basename: str,
 
 def export_records(records: Iterator[Record], out_dir: Path,
                    formats: list[str], shard_bytes: int,
-                   basename: str = "data") -> dict[str, Any]:
-    """Write a stream of records into all requested formats."""
+                   basename: str = "data",
+                   write_source: bool = True) -> dict[str, Any]:
+    """Write a stream of records into all requested formats.
+
+    ``write_source`` (default True) also writes ``source.jsonl``, the
+    provenance sidecar keyed by record id — the separation contract of the
+    v0.6 export layout.
+    """
     writers = [make_writer(f, out_dir, basename, shard_bytes)
                for f in formats]
+    source_writer = SourceJsonlWriter(out_dir, shard_bytes) \
+        if write_source else None
     count = 0
     try:
         for rec in records:
             view = _public_fields(rec)
+            if view is None:
+                continue
             for w in writers:
                 w.write(rec, view)
+            if source_writer is not None:
+                source_writer.write(rec)
             count += 1
     finally:
         files: dict[str, list] = {}
         for w, f in zip(writers, formats):
             files[f] = w.close()
+        if source_writer is not None:
+            files["source"] = source_writer.close()
     return {"records": count, "files": files}

@@ -221,13 +221,23 @@ def test_export_view_nested_and_prompt_content():
 def test_export_writer_jsonl_output_parses(tmp_path):
     recs = [_record(),
             _record(record_type="document", text="plain text " * 10)]
-    export_records(iter(recs), out_dir=tmp_path, formats=["jsonl"],
-                   shard_bytes=16_000_000, basename="test")
-    out_file = next(tmp_path.glob("*.jsonl"))
+    out = export_records(iter(recs), out_dir=tmp_path, formats=["jsonl"],
+                         shard_bytes=16_000_000, basename="test")
+    out_file = next(tmp_path.glob("test-*.jsonl"))
+    ids = []
     for line in out_file.read_text().splitlines():
         obj = json.loads(line)
-        assert {"id", "topic", "prompt", "content", "source",
-                "quality"} <= set(obj)
+        # v0.6: clean dataset rows; provenance lives in the sidecar
+        assert {"id", "topic", "prompt", "content", "record_type",
+                "fields"} <= set(obj)
+        assert "source" not in obj and "quality" not in obj
+        assert "source_url" not in obj and "license" not in obj
+        ids.append(obj["id"])
+    # the provenance sidecar mirrors every dataset record
+    source_file = next(tmp_path.glob("source-*.jsonl"))
+    sidecar_ids = [json.loads(line)["id"]
+                   for line in source_file.read_text().splitlines()]
+    assert sidecar_ids == ids
 
 
 # ---------------------------------------------- coverage matching (honest)

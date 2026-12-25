@@ -2,21 +2,49 @@
 
 **Autonomous, quality-first training-data factory — any subject, strict verification, honest reports.**
 
-DATA FACTORY turns a plain-English instruction into a real, verified, deduplicated dataset:
+DATA FACTORY turns a plain-language instruction into a real, verified, deduplicated dataset:
 
 ```
-"Create a 500 MB Python dataset from beginner to advanced"
-"Create an Indian GK dataset in Hindi and English"
-"Create a world history question-answer dataset"
-"Create a C# dataset covering .NET, OOP and LINQ"
+"I want a Python dataset."
+"Create an advanced C++ programming dataset."
+"Collect Indian general knowledge for AI training."
+"Build a beginner-to-expert Rust dataset with coding questions and answers."
+"मुझे पायथन प्रोग्रामिंग डेटासेट चाहिए"        # Hindi request → Python dataset
 ```
 
-It plans the collection strategy, discovers permitted public sources, crawls/downloads
-them, extracts **structured training records** (not text blobs), cleans errors,
-detects duplicates, verifies quality with explicit evidence, and exports a
-sharded dataset with a reconciled manifest — reporting only measured numbers.
+It plans the collection strategy (a **versioned, validated structured plan**),
+discovers permitted public sources, crawls/downloads them, extracts **structured
+training records** (not text blobs), cleans errors, detects duplicates, verifies
+quality with explicit evidence, and exports a **clean dataset plus a separate
+provenance file** with a reconciled manifest — reporting only measured numbers.
 Quality always beats target size: nothing unverified is ever silently labeled
 correct, and nothing is padded to hit a quota.
+
+---
+
+## What is new in v0.7 (AI-powered NLU)
+
+| Area | Upgrade |
+|---|---|
+| **AI is now the primary understanding system** | A configurable LLM provider (`openai_compat` for OpenAI/vLLM/LM Studio/llama.cpp, `ollama` for local models, `anthropic`) converts the instruction into a **strictly validated JSON contract** (17 fields: topic, domain, language, difficulty, subtopics, content types, purpose, audience, region, natural languages, formats, size, quality, confidence, clarification, assumptions). Timeout, bounded retries, response caps; invalid model answers never reach the engine. The deterministic rule planner is kept **only as a recorded fallback** — every fallback carries `fallback_reason` in `planner_meta`, and `mode: "ai"` is claimed only after a real completion + validation. |
+| **Clarification over invention** | When no subject can be inferred, the planner returns a clarification question and **no plan** (`needs_clarification` → `PlanningClarificationNeeded`); ambiguous deterministic requests raise `missing_topic`. The system never silently invents a subject. |
+| **Synonyms, spelling, Hindi & Hinglish** | The understanding layer (AI when configured, hardened rules otherwise) handles synonyms and ranges (`fundamentals`, `novice`, `beginners then advanced`, `शुरुआत से उन्नत तक`), spelling mistakes (`pyton`, `pyhton`, `javascrip`, `beginers`, `advnaced` — every correction disclosed in `plan.notes`), Hindi Devanagari and romanized Hinglish (`mujhe python ka dataset beginner se advanced tak chahiye`). **Evaluated on a 132-instruction corpus**: intent accuracy **1.000**, field-level accuracy **1.000** over 320 checks, 0 crashes, 9/9 categories (`benchmarks/results/nlu-corpus.json`). |
+| **Provider-agnostic & honest** | `planner_mode: auto\|ai\|deterministic` (`--planner` flag), per-provider models/keys/base URLs, real completion-based probing (`available: false` + reason when unreachable), response cache keyed by request+model+prompt version. **Honest model statement:** no LLM API key or downloadable local weights exist in this environment, so no real model was exercised here — the full adapter→schema→mapping pipeline is verified end-to-end against real local HTTP servers speaking the actual wire protocols (`tests/test_nlu_e2e_http.py`). See `docs/nlu.md`. |
+
+---
+
+## What is new in v0.6 (this release)
+
+| Area | Upgrade |
+|---|---|
+| **Structured plan contract (§ planner)** | Every plan is now a **versioned, schema-validated document** (`plan --json`): intent, topic, domain, hierarchical subtopics with per-subtopic budgets **and query plans**, difficulty ranges, region, audience, purpose, formats, providers, trusted-source policy, ambiguities, assumptions and per-field evidence. The planner self-validates every plan. |
+| **All the hard requests parse** | "I want a Python dataset." (first-person phrasing), "Create an advanced C++ programming dataset." (bare difficulty adjectives), "beginner-to-expert" ranges expand to the full level list, "coding questions and answers" → `coding_qa` record types while staying a programming dataset. Hindi/Devanagari requests are transliterated word-by-word and the **instruction language is recorded separately from the dataset's programming language**. Measured: **0.43 ms median per request** (p95 0.7 ms), fully offline — see `benchmarks/results/planner-v060.json`. |
+| **Clean dataset + separate source file (non-negotiable)** | The export is now **two files**: `data-*.jsonl` carries **only** training content (id, record_type, schema 3.0, text/prompt/content, fields, topic, subtopic, language, difficulty, region, origin) — **zero** source URLs, licenses or quality metadata. `source-*.jsonl` maps every dataset id to provider, URL, license + family, retrieval timestamp, HTTP status and full verification evidence. Tests prove no provenance field can leak into dataset rows; the manifest reconciles both id sets, counts and checksums. |
+| **Full export layout** | `export/<dataset>/` now contains `data-*.jsonl`, `source-*.jsonl`, `manifest.json` (with a `provenance` reconciliation block), `splits.json` (per-record train/validation/test ids), `quarantine.jsonl` (rejected/uncertain rows with reason codes), `README.md` (dataset card), `report.md`, `ATTRIBUTIONS.tsv`, `metrics.json` and the HF-compatible `hf/` layout. CSV/Parquet/HF rows keep stable ids so they join back to `source.jsonl`. |
+| **Hardware-aware resources** | CPU detection honors **cgroup v2/v1 quotas and scheduler affinity** (containers, Kaggle, Colab), per-stage worker recommendations, and a **15 GiB RAM budget target** that auto-scales down on smaller machines. Modes: `auto | cpu | gpu | hybrid` via `--hardware`. |
+| **Optional GPU acceleration** | New `datafactory/accel.py`: lazy torch probe, GPU-batched MinHash signatures and exact-Jaccard verification with **identical-semantics CPU fallback**. Opt-in (`quality.gpu_minhash`), never downloaded, never silently claimed: without a device every GPU stage reports NOT_RUN. |
+| **CLI** | `--hardware/--mode auto|cpu|gpu|hybrid`, `--workers auto|N`, `--batch-size auto|N`, `--memory-budget 15GB`, `--device auto|cpu|cuda`, and `plan --json` (the full structured plan) + `--show-queries`. |
+| **LLM assistance hardened** | Timeout, bounded retries with exponential backoff + jitter, response-size caps, tool-argument size limits, a plan cache keyed by normalized request + taxonomy version, and the plan records **how it was made** (`deterministic` / `llm_assisted` / `hybrid`). The deterministic planner remains the default and always works offline. |
 
 ---
 
@@ -113,7 +141,11 @@ datafactory init --path config/default.yaml
 # 2. list the built-in data sources
 datafactory providers
 
-# 3. create a dataset (primary entry point - topic first, no quoting)
+# 3. preview the structured plan (no collection happens)
+datafactory plan "Build a beginner-to-expert Rust dataset with coding questions and answers" --json
+datafactory plan --topic "Python programming" --target-size 500MB --show-queries
+
+# 4. create a dataset (primary entry point - topic first, no quoting)
 datafactory create --topic "Python programming beginner to advanced" \
     --target-size "500 MB" --quality strict --output workdir
 
@@ -121,10 +153,11 @@ datafactory create --topic "Python programming beginner to advanced" \
 datafactory run "Create a 500 MB Python programming dataset" \
     --target-size "500 MB" --quality strict
 
-# dry-run: show the plan + resource estimate without collecting anything
-datafactory plan --topic "Rust systems programming" --target-size 1GB
+# hardware/resource options (auto is the default; see Configuration)
+datafactory run "Create a Rust dataset" --hardware auto --memory-budget 15GB \
+    --workers auto --batch-size auto
 
-# check the hardware/resources the run will use (CPU, RAM, disk, GPU)
+# check the hardware/resources the run will use (CPU quota, RAM, disk, GPU)
 datafactory doctor
 
 # inspect / validate / clean up afterwards
@@ -243,7 +276,9 @@ and [`demos/`](demos/) for the archived v0.1 reports.
 
 ```
 instruction ──► planner (deterministic parse; optional LLM tool-call refinement)
-                    │  Plan: topic label · type · subtopics · providers · policy
+                    │  versioned structured plan: intent · topic · domain ·
+                    │  hierarchical subtopics + queries · providers · budgets ·
+                    │  evidence · assumptions · ambiguities (schema-validated)
                     ▼
 ┌────────────────── ORCHESTRATOR (async, checkpointed) ──────────────────┐
 │  provider tasks (pypi│npm│github│hf│cc│docs│web│local) ─► bounded queue │
@@ -259,7 +294,8 @@ instruction ──► planner (deterministic parse; optional LLM tool-call refin
 │   verified stage                                                       │
 │        ▼  export (policy gate + schema validation + final dedup pass)  │
 │        ▼  recount files → reconcile ledger → metrics.json + manifest   │
-│   export/<name>/{data-*, metrics.json, manifest.json, hf/}             │
+│   export/<name>/{data-*  ←CLEAN,  source-* ←provenance, splits.json,   │
+│                    quarantine.jsonl, README.md, report.md, manifest, hf}│
 └────────────────────────────────────────────────────────────────────────┘
          ▲
          └── JobState (sqlite): phase · counters · frontier · provider
@@ -277,7 +313,7 @@ datafactory/
 ├── licensing.py           # SPDX normalization + family classification
 ├── config.py              # layered config: defaults → YAML → env → CLI
 ├── records.py             # canonical Record (typed fields + quality states)
-├── agent/                 # planner · llm (optional) · tools · orchestrator
+├── agent/                 # planner · nlu/ (AI NLU: providers, schema, AIPlanner) · llm (optional) · tools · orchestrator
 ├── discovery/             # provider registry: pypi npm github gitlab hf cc docs web
 │                          # crates nuget maven local
 ├── collect/               # fetcher · ratelimit · robots · crawler · sitemap
@@ -323,17 +359,34 @@ regression test (`tests/test_regression_known_issues.py`):
 
 Detected automatically from the instruction (see `datafactory/agent/planner.py`).
 Language keywords (`python`, `c#`, `javascript`, `c++`, …) steer both source
-selection and relevance filtering. Each record carries `record_type`,
+selection and relevance filtering. Each dataset row carries `record_type`,
 `schema_version`, structured `fields`, `topic`/`subtopic`, `difficulty`,
-`language`, `region`, license and full provenance. Export adapters convert to
-`chat` messages or `instruction/input/output` without mixing provenance into
-model-facing text.
+`language` and `region` — **and nothing else**: provenance lives in
+`source.jsonl`. Export adapters convert to `chat` messages or
+`instruction/input/output` without mixing provenance into model-facing text.
 
-Example exported record (canonical v2 schema):
+### Export layout (v0.6)
+
+```
+export/<dataset-name>/
+    data-00000.jsonl      # CLEAN training rows (schema 3.0) — no provenance
+    source-00000.jsonl    # provenance map: id -> provider/URL/license/timestamps/evidence
+    manifest.json         # counts, checksums, provenance reconciliation
+    splits.json           # per-record train/validation/test assignment
+    quarantine.jsonl      # rejected/uncertain records with reason codes
+    README.md             # dataset card
+    report.md             # quality and execution report
+    metrics.json          # authoritative per-stage ledgers
+    ATTRIBUTIONS.tsv      # per-source URL + license + record count
+    hf/                   # Hugging Face-compatible layout (optional)
+    csv/ parquet/         # only when those formats were requested
+```
+
+**Dataset row** (schema 3.0 — training content only):
 
 ```jsonc
 {
-  "id": "9f2c…", "record_type": "coding_qa", "schema_version": "2.0",
+  "id": "9f2c…", "record_type": "coding_qa", "schema_version": "3.0",
   "text": "…(canonical combined content)…",
   "fields": { "instruction": "How to reverse a linked list…",
               "code": "def reverse_list(head): …",
@@ -342,18 +395,35 @@ Example exported record (canonical v2 schema):
   "difficulty": "intermediate", "language": "en",
   "prompt": "How do you reverse a linked list in Python?",
   "content": "Iterate…",
-  "source_url": "https://…", "source_provider": "github",
-  "license": "MIT", "verdict": "VERIFIED",
-  "source": { "provider": "github", "url": "https://…",
-               "repository_or_dataset": "user/repo",
-               "license": "MIT", "retrieved_at": "2026-12-21T…" },
-  "quality": { "status": "VERIFIED",
-                "checks_passed": ["syntax_check"],
-                "checks_failed": [],
-                "evidence": [{"validator": "syntax_check", "status": "PASS", …}],
-                "reason_codes": ["primary_source_complete_provenance"] }
+  "origin": "collected",          // or "synthetic" — never hidden
+  "created_at": "2026-12-23T…"
 }
 ```
+
+**Source row** (same `id`, one provenance entry per input):
+
+```jsonc
+{
+  "id": "9f2c…",
+  "sources": [ { "provider": "github", "url": "https://…",
+                  "repository_or_dataset": "user/repo",
+                  "license": "MIT", "license_family": "permissive",
+                  "retrieved_at": "2026-12-21T…", "http_status": 200,
+                  "role": "primary" } ],
+  "license_status": "declared",   // or "unknown" — never fabricated
+  "verdict": "VERIFIED",
+  "trust": { "source": {…}, "license": {…}, "topic_relevance": {…}, … },
+  "quality": { "status": "VERIFIED", "checks_passed": ["syntax_check"],
+                "evidence": […], "reason_codes": […] },
+  "duplicate_of": "", "synthetic": false
+}
+```
+
+`manifest.json["provenance"]` proves the contract on the real files: dataset
+id set == source id set, no orphans, no missing provenance, no leaked fields,
+checksums for both. See [`docs/data_schema.md`](docs/data_schema.md) for the
+full specification and [`docs/evaluation.md`](docs/evaluation.md) for the
+reason-code reference.
 
 If the target size cannot be reached, the run still finishes successfully and
 the report states the **actual** size plus the measured reason — the system
@@ -385,6 +455,8 @@ Layered: built-in defaults → `config/*.yaml` → environment
 | `hardware_mode` / `max_ram_mb` | `auto` / `0` | hardware profile + RAM cap |
 | `network.per_host_rps` | `2.0` | polite per-host rate limit |
 | `llm.enabled` | `false` | optional LLM plan refinement |
+| `planner_mode` | `auto` | `ai`/`auto`/`deterministic` — AI NLU primary when enabled (v0.7) |
+| `ai.enabled` | `false` | AI-powered NLU planner (provider/model configurable; recorded fallback) |
 
 See [`docs/configuration.md`](docs/configuration.md) for the full list.
 
@@ -458,10 +530,15 @@ Notes:
 ## Tests
 
 ```bash
-pytest tests/ -q            # 157 tests: unit + integration (local HTTP fixtures)
+pytest tests/ -q            # 522 tests: unit + integration (local HTTP fixtures)
 ```
 
-Covered: all regression cases (R1–R8), structured extraction, code
+Covered: **dataset/source separation** (leak-proof dataset rows, id
+reconciliation, joins back to source.jsonl), **planner extraction for the
+mission examples** (English + Hindi, difficulty ranges, record types, query
+diversity, plan-schema validation + migration), hardware quotas/budgets,
+atomic writes, GPU optionality (honest NOT_RUN), LLM hardening (retry/
+timeout/size caps), all regression cases (R1–R8), structured extraction, code
 verification + sandbox, schemas + adapters, quality policy gates, metrics
 invariants + file reconciliation, archive safety (truncation, traversal,
 symlinks, checksums), content-addressed cache, local provider (text +
