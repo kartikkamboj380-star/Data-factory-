@@ -1,15 +1,21 @@
 # DATA FACTORY
 
-**Autonomous, quality-first training-data factory — any subject, strict verification, honest reports.**
+![Data Factory pipeline banner](assets/data-factory-banner.png)
 
-DATA FACTORY turns a plain-language instruction into a real, verified, deduplicated dataset:
+*A dataset builder that understands a plain-language request, collects real
+material from permitted sources, and ships a clean dataset with the provenance
+file to back it up.*
+
+I built this because the datasets I wanted did not exist in the shape I needed,
+and the ones that did exist came with no way to check where the rows came from.
+DATA FACTORY takes a request such as:
 
 ```
-"I want a Python dataset."
-"Create an advanced C++ programming dataset."
-"Collect Indian general knowledge for AI training."
-"Build a beginner-to-expert Rust dataset with coding questions and answers."
-"मुझे पायथन प्रोग्रामिंग डेटासेट चाहिए"        # Hindi request → Python dataset
+"I want Python data beginner to advanced."
+"Python ka beginner se advanced data collect karo."     # Hinglish
+"मुझे पायथन का डेटा चाहिए"                              # Hindi (Devanagari)
+"Create C# data for beginners to advanced"               # C#, not Python
+"I need Rust coding Q&A, not general Rust news."
 ```
 
 It plans the collection strategy (a **versioned, validated structured plan**),
@@ -21,6 +27,70 @@ Quality always beats target size: nothing unverified is ever silently labeled
 correct, and nothing is padded to hit a quota.
 
 ---
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[Request text] --> B[L1 language id<br/>script + lexicon]
+  B --> C[L2 normalize<br/>disclosed spelling]
+  C --> D[L3 topic ontology<br/>synonyms + fuzzy]
+  D --> E[L4 slots + confidence]
+  E --> F{L5 JSON contract<br/>valid?}
+  F -- no --> G[clarify / record fallback]
+  F -- yes --> H[plan: providers, seeds, budgets]
+  H --> I[collect: robots, rate limits,<br/>ETag cache]
+  I --> J[extract + structure]
+  J --> K[quality gates,<br/>dedup, difficulty evidence]
+  K --> L[data-*.jsonl<br/>content only]
+  K --> M[source-*.jsonl<br/>provenance]
+  K --> N[quarantine.jsonl<br/>+ reasons]
+  L --> O[canonical ledger]
+  M --> O
+  N --> O
+  O --> P[inspect = metrics = manifest<br/>report]
+```
+
+## What is new in v0.8
+
+**Request understanding is now a real local NLP layer, not a keyword matcher
+called AI.** `datafactory/agent/nlu/local/` runs five layers — language
+identification (Unicode script + romanized-Hindi lexicon, optional fastText),
+normalization with *disclosed* spelling correction, a versioned topic/subtopic
+ontology with synonyms, intent+slot extraction with per-field confidence, and a
+strict JSON contract that must validate before providers are touched. The LLM
+adapter from v0.7 stays available behind `ai.enabled`; with no API key the
+planner reports `mode: "local_nlu"` and `llm_used: false`.
+
+**Measured on `data/nlu_requests.jsonl` (236 labelled requests, EN/Hindi/
+Hinglish/typos/ambiguous/adversarial):** held-out test split exact accuracy
+**1.000** (89 rows, all asserted fields correct); a separate **stress** split of
+phrasings the rules were *not* written against scores **0.950** (20 rows). Those
+are conformance and robustness numbers for a rule/lexicon system — not a claim
+of general language understanding. Reproduce with
+`python benchmarks/nlu_eval.py`.
+
+**Fixed: `inspect` reporting `PENDING` / `unknown provider` / `unknown license`
+while the report and sidecar held real values.** Dataset rows intentionally
+carry no provenance since v0.6, so counting provenance off them returned
+defaults. `datafactory/report/ledger.py` now joins `data-*.jsonl` +
+`source-*.jsonl` + `quarantine.jsonl` into one canonical per-record state and
+inspect/metrics/artifacts all derive from it.
+
+**Fixed: the `docs` provider exported zero.** It only crawls
+`options["seed_urls"]` and the planner never set that key. Authoritative,
+license-checked seeds now come from `datafactory/discovery/source_registry.py`
+(docs.python.org tutorial/language reference/library/HOWTOs, PEPs, packaging
+guide; pytest and mypy docs only when the request names them).
+
+**Provider health.** Every provider outcome is now classified —
+`disabled | misconfigured | unsupported | network_blocked | rate_limited |
+auth_or_forbidden | api_failure | no_results | ok | stopped` — with an
+actionable hint, so zero results say why.
+
+**Audit artifacts written per export:** `curriculum_coverage.json` (topic ×
+difficulty × content-type, substantive evidence only), `quality_metrics.json`,
+`provider_health.json`, `hardware_report.json`, `plan.json`.
 
 ## What is new in v0.7 (AI-powered NLU)
 

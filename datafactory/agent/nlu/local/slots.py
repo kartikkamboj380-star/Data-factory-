@@ -143,6 +143,46 @@ def extract_language(topic_match: TopicMatch | None,
     return Slot("programming_language", "", 0.0, [], "none")
 
 
+#: ordered level vocabulary, so "X to Y" can be expanded to the whole span
+LEVEL_ORDER = ("beginner", "intermediate", "advanced", "expert")
+LEVEL_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "beginner": ("beginner", "beginners", "basic", "basics", "fundamental",
+                 "fundamentals", "foundation", "foundations", "intro",
+                 "introduction", "introductory", "zero", "scratch", "start",
+                 "newbie", "novice", "101", "naye", "shuru", "nothing",
+                 "never coded", "never programmed", "bunyaadi",
+                 "\u092c\u0941\u0928\u093f\u092f\u093e\u0926\u0940",
+                 "\u092a\u094d\u0930\u093e\u0930\u0902\u092d\u093f\u0915"),
+    "intermediate": ("intermediate", "intermedia", "medium", "mid-level",
+                     "mid level", "moderate", "practitioner", "madhyam"),
+    "advanced": ("advanced", "advance", "advenced", "adhunatam",
+                 "\u0909\u0928\u094d\u0928\u0924", "deep", "deep dive"),
+    "expert": ("expert", "experts", "mastery", "master", "pro",
+               "professional", "guru", "power user"),
+}
+_CONNECTOR = r"(?:to|through|upto|up to|till|until|-|\u2192|se|aur|and|"
+_CONNECTOR += r"\u0938\u0947)"
+_SPAN_RE = re.compile(
+    r"(?<![a-z])([a-z\u0900-\u097F0-9 ]{0,12}?)\b(" +
+    "|".join(LEVEL_SYNONYMS["beginner"] + LEVEL_SYNONYMS["intermediate"]) +
+    r")\b\s*" + _CONNECTOR + r"\s*\b(" +
+    "|".join(LEVEL_SYNONYMS["advanced"] + LEVEL_SYNONYMS["expert"]) +
+    r")\b")
+
+
+def _levels_in_span(low: str, high: str) -> list[str] | None:
+    """Map two level words onto the ordered span they delimit."""
+    def _level(word: str) -> int:
+        for idx, name in enumerate(LEVEL_ORDER):
+            if word in LEVEL_SYNONYMS[name]:
+                return idx
+        return -1
+    a, b = _level(low), _level(high)
+    if a < 0 or b < 0 or b < a:
+        return None
+    return list(LEVEL_ORDER[a:b + 1])
+
+
 def extract_difficulty(text: str) -> Slot:
     """Difficulty *ranges* beat isolated level words ("zero to expert")."""
     low = normalize(text)
@@ -150,6 +190,13 @@ def extract_difficulty(text: str) -> Slot:
         if phrase in low:
             return Slot("difficulty", list(levels), 0.97, [phrase],
                         "range_expression")
+    # generic "X to/through Y" span parsing: no need to enumerate every phrasing
+    for m in _SPAN_RE.finditer(low):
+        lo, hi = m.group(2), m.group(3)
+        span = _levels_in_span(lo, hi)
+        if span:
+            return Slot("difficulty", span, 0.93,
+                        [f"{lo} .. {hi}"], "range_span")
     found: dict[str, list[str]] = {}
     for level, words in DIFFICULTY_WORDS.items():
         hits = phrase_hits(low, words)

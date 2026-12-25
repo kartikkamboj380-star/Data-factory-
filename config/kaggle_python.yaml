@@ -1,0 +1,25 @@
+# Reproducible config for the Python beginner->advanced acceptance run.
+instruction: "I want Python data beginner to advanced."
+dataset_name: python-beginner-advanced
+topic: ""
+target_size: 20 MB
+quality_profile: strict
+planner_mode: auto      # local layered NLU; AI only if ai.enabled
+workdir: /kaggle/working/run
+cache_dir: /tmp/datafactory/cache
+workers: auto
+batch_size: auto
+memory_budget: 15GB
+network:
+  respect_robots: true
+  per_host_rps: 1
+  timeout_seconds: 20
+  max_retries: 3
+providers: [reference, docs, github, pypi, web, huggingface]
+export:
+  formats: [jsonl]
+  include_unknown_license: false
+  include_unverified: false
+curriculum:
+  topic: python
+  require_substantive_evidence: true

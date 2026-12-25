@@ -164,3 +164,41 @@ that subject-less requests are **flagged, never invented**
 `test_ai_mapping_layer_on_representative_cases` exercises the
 schema→plan mapping with a scripted provider; this measures the mapping
 code, not a model.
+
+
+---
+
+## v0.8: the local layered NLU (no API key, no model download)
+
+`datafactory/agent/nlu/local/` is an **NLP/NLU rule-and-lexicon system**. It is
+not a language model and is never described as one. Layers:
+
+| Layer | Module | What it does |
+|---|---|---|
+| L1 | `langid.py` | Unicode script (Devanagari), romanized-Hindi lexicon -> `hi-Latn`, English function words; optional fastText `lid.176.ftz` (compact only) or langdetect when installed |
+| L2 | `tokens.py` | normalization, tokenization, conservative lemmatization, whole-word spelling correction (**disclosed**), phrase + fuzzy matching (RapidFuzz when present, difflib fallback), optional spaCy backend detection |
+| L3 | `ontology.py` | 22 versioned topics with aliases/subtopics/exclusions, `ONTOLOGY_VERSION = 2026.12.1` |
+| L4 | `slots.py` | task, topic, programming language, difficulty spans, content types, size, natural languages, region, quality, purpose, exclusions - each with confidence + evidence |
+| L5 | `understander.py` | assembles the v0.7 JSON contract and validates it; low confidence -> clarification, never a silent guess |
+
+Modes: `planner_mode` = `auto` (AI if `ai.enabled`, else local NLU), `local`,
+`ai`, `deterministic` (raw regex planner, still available and labelled as a
+fallback). `plan.planner_meta` records `mode`, `layers_used`, `models_used`,
+`field_confidence`, `assumptions`, `ambiguities`, `llm_used`.
+
+### Evaluation
+
+`python benchmarks/nlu_eval.py` measures the local NLU on
+`data/nlu_requests.jsonl` (236 rows: 64 train / 63 dev / 89 test / 20 stress;
+60 hand-authored, 156 from disclosed template frames). Nothing is trained, so
+no test leakage is possible; splits exist for a future learned layer.
+
+Measured (2026-12-25, this repository):
+
+- held-out **test**: request exact accuracy **1.000**, topic F1 1.000,
+  difficulty micro-F1 1.000, clarification accuracy 1.000
+- **stress** (phrasings the rules were not written against): **0.950**
+- known miss: a corrupted mixed-script token (`पायथऩ0n`) does not resolve
+
+These are conformance/robustness numbers for authored fixtures. They are not a
+claim of general language understanding, and they are not LLM benchmarks.

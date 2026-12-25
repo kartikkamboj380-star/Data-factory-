@@ -48,7 +48,9 @@ PYTHON = Topic(
     domain="programming",
     programming_language="python",
     aliases=("python", "cpython", "python 3", "python3", "python language",
+             "paythan", "paithon",
              "the python programming language", "python programming",
+             "\u092a\u093e\u092f\u0925\u0928",
              "async python", "python asyncio", "type hints", "typing",
              "decorators", "generators", "comprehensions", "dataclasses",
              "virtualenv", "virtual environment", "pip", "poetry", "pytest",
@@ -75,6 +77,7 @@ CSHARP = Topic(
     domain="programming",
     programming_language="c#",
     aliases=("c#", "c sharp", "csharp", "c-sharp", "cs", ".net", "dotnet",
+             "\u0938\u0940#",
              "asp.net", "entity framework", "linq", "nuget"),
     subtopics=("language basics", "types and variables", "control flow",
                "methods", "classes and objects", "interfaces", "generics",
@@ -90,6 +93,7 @@ RUST = Topic(
     domain="programming",
     programming_language="rust",
     aliases=("rust", "rustlang", "rust language", "cargo", "crates",
+             "\u0930\u0938\u094d\u091f",
              "ownership", "borrowing", "lifetimes", "traits",
              "unsafe rust"),
     subtopics=("syntax and basics", "ownership and borrowing", "lifetimes",
@@ -119,7 +123,8 @@ JAVA = Topic(
     label="Java programming",
     domain="programming",
     programming_language="java",
-    aliases=("java", "spring boot", "jvm", "maven", "gradle"),
+    aliases=("java", "spring boot", "jvm", "maven", "gradle",
+             "\u091c\u093e\u0935\u093e"),
     subtopics=("syntax and basics", "oop", "collections", "generics",
                "streams and lambdas", "concurrency", "jvm and memory",
                "spring framework", "unit testing", "build tools"),
@@ -155,8 +160,10 @@ GO = Topic(
     label="Go programming",
     domain="programming",
     programming_language="go",
-    aliases=("golang", "go language", "go programming", "goroutine",
-             "channels"),
+    aliases=("golang", "go", "go language", "go programming", "goroutine",
+             "channels", "go data", "go dataset", "go corpus", "go tutorial",
+             "go tutorials", "go course", "go examples", "go concepts",
+             "learn go", "go code", "go concurrency", "go modules"),
     subtopics=("syntax and basics", "types and structs", "interfaces",
                "errors", "goroutines", "channels", "context", "modules",
                "testing", "concurrency patterns"),
@@ -357,7 +364,10 @@ DIFFICULTY_WORDS: dict[str, tuple[str, ...]] = {
                  "foundations", "intro", "introduction", "introductory",
                  "start", "starting", "scratch", "zero", "newbie", "novice",
                  "101", "step by step", "basic se", "basic", "shuru",
-                 "नवीन", "प्रारंभिक"),
+                 "nothing", "never coded",
+                 "bunyaadi", "\u092c\u0941\u0928\u093f\u092f\u093e\u0926\u0940",
+                 "nviin", "\u0928\u0935\u0940\u0928",
+                 "\u092a\u094d\u0930\u093e\u0930\u0902\u092d\u093f\u0915"),
     "intermediate": ("intermediate", "intermedia", "medium", "moderate",
                      "mid-level", "mid level", "practitioner", "madhyam"),
     "advanced": ("advanced", "advance", "expert", "experts", "mastery",
@@ -481,6 +491,16 @@ def _alias_surface(text: str, topic: Topic) -> tuple[float, str]:
     return weight, longest
 
 
+#: words that describe the *shape* of the deliverable, never the subject:
+#: they must not create topic evidence ("dataset" ~ "database")
+_SHAPE_WORDS = frozenset("""
+data dataset datasets corpus collection examples sample samples questions
+question answers answer tutorial tutorials exercise exercises code coding
+material materials content topics topic level levels beginner beginners
+advanced intermediate expert guide guides docs documentation reference
+""".split())
+
+
 def _fuzzy_topic(text: str, topic: Topic) -> tuple[float, str]:
     """Typo-tolerant alias match against *single-word* aliases only.
 
@@ -493,9 +513,9 @@ def _fuzzy_topic(text: str, topic: Topic) -> tuple[float, str]:
                   if " " not in a and len(a) >= 4]
     best, best_surface = 0.0, ""
     for tok in tokenize(text):
-        if len(tok) < 5 or not tok.isascii():
+        if len(tok) < 5 or not tok.isascii() or tok in _SHAPE_WORDS:
             continue
-        near = closest(tok, singletons, cutoff=0.80, strict=True)
+        near = closest(tok, singletons, cutoff=0.86, strict=True)
         if near and near[0][1] > best:
             best, best_surface = near[0][1] * 0.85, tok
     return best, best_surface

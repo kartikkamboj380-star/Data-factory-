@@ -406,3 +406,63 @@ hardware profiles.**
 * async provider/crawler engine (pypi, npm, github, huggingface, common crawl,
   docs, web), MinHash dedup, corroboration verifier, sharded exports with
   manifest, sqlite checkpoints with pause/resume, LLM tool-calling planner.
+
+## [0.8.0] - 2026-12-25
+
+### Added
+- `datafactory/agent/nlu/local/`: layered offline NLU — language identification
+  (Unicode script, romanized-Hindi lexicon, optional fastText lid.176.ftz),
+  normalization with disclosed spelling correction, versioned topic/subtopic
+  ontology with synonym + fuzzy resolution, intent/slot extraction with
+  per-field confidence and evidence, strict JSON contract before providers.
+- `data/nlu_requests.jsonl`: 236 labelled request fixtures (train/dev/test/
+  stress), authored by hand and by disclosed template expansion; never mined
+  from user traffic, never labelled by a model.
+- `benchmarks/nlu_eval.py`: exact-match accuracy, macro P/R/F1 for categorical
+  fields, micro P/R/F1 + exact-set accuracy for set fields; writes
+  `benchmarks/results/nlu-eval.json`. Held-out test 1.000 (89), stress 0.950 (20).
+- `datafactory/discovery/source_registry.py`: license-checked authoritative
+  Python source allowlist with collection scopes; ecosystem docs require the
+  request to name them; operator allow/deny domain policy always wins.
+- `datafactory/discovery/health.py`: provider outcome classification with
+  actionable hints (`disabled|misconfigured|unsupported|network_blocked|
+  rate_limited|auth_or_forbidden|api_failure|no_results|ok|stopped`).
+- `datafactory/report/ledger.py`: one canonical per-record state joined from
+  data + source + quarantine; the single derivation point for inspect,
+  metrics and artifacts.
+- `datafactory/curriculum.py`: Python curriculum ontology (14/18/15 concepts by
+  level) with substantive-evidence coverage measurement and gap reporting.
+- `datafactory/report/artifacts.py`: writes `quality_metrics.json`,
+  `curriculum_coverage.json`, `provider_health.json`, `hardware_report.json`,
+  `plan.json` from the ledger.
+- `kaggle/python_acceptance.py` + `config/kaggle_python.yaml`: acceptance run
+  script that records plan, source eligibility, provider health, throughput,
+  real CPU/RAM sampling and reconciliation. NOT YET EXECUTED: the sandbox used
+  to write it could not reach docs.python.org or Kaggle.
+- `assets/data-factory-banner.png`: original AI-generated hero illustration.
+
+### Fixed
+- `datafactory inspect` reported `PENDING` verdicts and `unknown` provider /
+  license for exports that had correct values in `source-*.jsonl`; provenance
+  fields were removed from dataset rows in v0.6, so counting them off the clean
+  rows returned Record defaults. inspect now joins the ledger and reports
+  `ledger_ok` / `ledger_checks` and where state came from.
+- The `docs` provider exported zero because `DocsCrawlProvider` only crawls
+  `options["seed_urls"]` and the planner never set that key; the planner now
+  seeds it from the source registry and records why when it cannot.
+- Assumed slot values became a hard `record_types` filter and discarded every
+  document record; assumptions now inform reporting only and never narrow
+  collection (caught by the e2e suite).
+- `apply_nlu_to_plan` labelled evidence `ai:` for non-AI paths; the prefix now
+  follows the actual producing layer (`ai:` / `local_nlu:` / `deterministic:`).
+
+### Changed
+- Offline default planner mode is `local_nlu` (`--planner auto|local|ai|
+  deterministic`); `planner_mode_description` states which path runs.
+- PR #9 (`arena/6e2e107e-data-factory`) merged into this branch by owner
+  decision; PR #9 itself remains open and unmerged.
+
+### Tests
+- 603 -> 668 passing tests (4 skipped): +47 `test_local_nlu.py`
+  `test_curriculum_and_ledger.py`, +18 `test_provider_seeding_and_health.py`.
+
