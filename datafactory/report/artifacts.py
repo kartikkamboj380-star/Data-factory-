@@ -142,6 +142,22 @@ def hardware_report() -> dict[str, Any]:
     return data
 
 
+def release_gate(export_dir: str | Path) -> dict[str, bool]:
+    """Pass/fail gates the spec requires before anything is published."""
+    ledger = build_ledger(export_dir)
+    rec = reconcile(ledger)
+    from .splits_audit import splits_audit
+    audit = splits_audit(export_dir) or {}
+    metrics = quality_metrics(export_dir)
+    return {
+        "provenance_1_to_1": rec["ok"],
+        "no_orphan_sources": rec["checks"]["no_orphan_source_entries"],
+        "ledger_verdicts_resolved": rec["checks"]["ledger_verdicts_resolved"],
+        "splits_leak_free": bool(audit.get("leak_free", True)),
+        "exported_rows_nonzero": metrics["records"] > 0,
+    }
+
+
 def write_artifacts(export_dir: str | Path, *, provider_health: dict | None =
                     None, plan: Any | None = None) -> dict[str, str]:
     """Write every audit artifact; returns {name: path}."""
@@ -164,6 +180,10 @@ def write_artifacts(export_dir: str | Path, *, provider_health: dict | None =
             "planner_meta": plan.planner_meta,
             "notes": plan.notes,
         }
+    from .splits_audit import splits_audit
+    audit = splits_audit(export_dir)
+    if audit is not None:
+        payloads["splits_audit.json"] = audit
     import json
     from ..util import atomic_write_text
     for name, payload in payloads.items():

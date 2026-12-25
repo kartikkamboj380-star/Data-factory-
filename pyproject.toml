@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datafactory"
-version = "0.7.0"
+dynamic = ["version"]
 description = "DATA FACTORY - Autonomous AI Dataset Creation Agent"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,6 +16,9 @@ dependencies = [
     "lxml>=5.0",
     "PyYAML>=6.0",
 ]
+
+[tool.setuptools.dynamic]
+version = { attr = "datafactory.__version__" }
 
 [project.optional-dependencies]
 parquet = ["pyarrow>=15.0"]

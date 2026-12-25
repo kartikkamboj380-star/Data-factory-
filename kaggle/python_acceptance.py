@@ -1,20 +1,20 @@
-"""Kaggle acceptance run for the Python beginner-to-advanced request.
+"""Kaggle acceptance runner for the Python beginner->advanced request.
 
-Ready to paste into a Kaggle Notebook with **Internet ON**.  This script is not
-run in the coding sandbox used to write it: that environment could only reach
-github.com / api.github.com / pypi.org / registry.npmjs.org (docs.python.org and
-kaggle.com returned no route), so no collection or throughput number here is
-claimed as measured until this notebook actually runs.
+PASTE INTO A KAGGLE NOTEBOOK with Internet ON.  Status of this script in the
+authoring sandbox: **NOT RUN against a live collection** — that environment
+could only reach github.com / api.github.com / pypi.org / registry.npmjs.org
+(docs.python.org and kaggle.com had no route).  Nothing here reports a number
+that was not actually measured during a run.
 
-It records everything the mission asks for, in order:
-  1. the parsed NLU plan before collection
-  2. sources + license eligibility
-  3. coverage after the run
-  4. provider health incl. zero-result causes
-  5. stage throughput + real CPU/RAM
-  6. quality distribution + quarantine reasons
-  7. exact record counts and byte sizes with checksums
-  8. report/inspect/manifest/provenance reconciliation
+It writes, under /kaggle/working:
+  nlu_plan.json           the parsed plan, BEFORE collection
+  source_eligibility.json allowlist + license decisions
+  preflight.json          real runtime limits (cgroup/affinity, RAM, disk, GPU)
+  export/<dataset>/...    data-*.jsonl, source-*.jsonl, quarantine.jsonl,
+                          manifest.json, splits.json, report.md plus the audit
+                          artifacts (quality_metrics, curriculum_coverage,
+                          provider_health, hardware_report, splits_audit)
+  acceptance_summary.json everything reconciled, incl. split leakage status
 """
 from __future__ import annotations
 
@@ -27,178 +27,209 @@ from pathlib import Path
 
 WORK = Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
 TMP = Path(os.environ.get("DATAFACTORY_TMP", "/tmp/datafactory"))
-INSTRUCTION = "I want Python data beginner to advanced."
+CONFIG = Path(os.environ.get("DATAFACTORY_CONFIG",
+                             "config/kaggle_python.yaml"))
 
 
-def _capture_hardware() -> dict:
-    """Actual runtime limits, read live (never os.cpu_count() alone)."""
-    from datafactory.hardware import HardwareProfile
-    profile = HardwareProfile.detect()
-    data = profile.to_dict()
+def _read_proc_stat() -> tuple[float, float]:
+    """(utime_s, stime_s) for this process from /proc — no extra deps."""
     try:
-        import resource
-        peak_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        data["peak_rss_mb_self"] = round(peak_kb / 1024, 1)
-    except Exception:  # noqa: BLE001
-        data["peak_rss_mb_self"] = None
-    return data
+        with open("/proc/self/stat") as fh:
+            parts = fh.read().rsplit(") ", 1)[1].split()
+        ticks = float(os.sysconf("SC_CLK_TCK"))
+        return (int(parts[11]) / ticks, int(parts[12]) / ticks)
+    except (OSError, IndexError, ValueError):
+        return 0.0, 0.0
 
 
-def _sample_usage(stop: list, out: list, interval: float = 1.0) -> None:
-    """Poll RSS + aggregate CPU while the run is live (no synthetic load)."""
-    import resource
-    r0 = resource.getrusage(resource.RUSAGE_SELF)
-    t0 = time.process_time()
+def _rss_mb() -> float:
+    try:
+        with open("/proc/self/statm") as fh:
+            return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") \
+                / 1024 ** 2
+    except (OSError, IndexError, ValueError):
+        return -1.0
+
+
+def monitor(stop: list, samples: list, interval: float = 1.0) -> None:
+    """Sample real RSS / CPU while the run is live. No synthetic load."""
+    u0, s0 = _read_proc_stat()
     wall0 = time.time()
-    peak = 0
+    peak = 0.0
     while not stop[0]:
-        r = resource.getrusage(resource.RUSAGE_SELF)
-        rss = r.ru_maxrss / 1024.0
+        time.sleep(interval)
+        rss = _rss_mb()
         peak = max(peak, rss)
+        u, s = _read_proc_stat()
+        wall = max(0.001, time.time() - wall0)
+        cpu_s = (u - u0) + (s - s0)
         try:
             with open("/proc/loadavg") as fh:
                 load1 = float(fh.read().split()[0])
-        except OSError:
+        except (OSError, IndexError, ValueError):
             load1 = None
-        out.append({"t": round(time.time() - wall0, 1),
-                    "rss_mb": round(rss, 1), "load1": load1})
-        time.sleep(interval)
-    cpu_s = (r0.ru_utime + r0.ru_stime,
-             *[(x - y) for x, y in zip(
-                 (lambda r: (r.ru_utime + r.ru_stime))(
-                     resource.getrusage(resource.RUSAGE_SELF)),
-                 (r0.ru_utime + r0.ru_stime,))][:1])
-    wall = time.time() - wall0
-    out.append({"peak_rss_mb": round(peak, 1),
-                "cpu_seconds": round(cpu_s[0], 2),
-                "wall_seconds": round(wall, 1),
-                "cpu_note": "cpu_seconds/wall = mean cores busy; "
-                            "denominator is detected quota cores"})
+        samples.append({"t": round(wall, 1), "rss_mb": round(rss, 1),
+                        "load1": load1,
+                        "cores_busy_avg": round(cpu_s / wall, 3)})
+    samples.append({"final": True, "peak_rss_mb": round(peak, 1)})
+
+
+def preflight() -> dict:
+    """Actual environment limits and reachability, measured now."""
+    import platform
+    from datafactory.hardware import HardwareProfile
+    import datafactory
+    prof = HardwareProfile.detect()
+    out = {
+        "python": platform.python_version(),
+        "datafactory_version": datafactory.__version__,
+        "hardware": prof.to_dict(),
+        "internet": {}, "gpu": prof.to_dict().get("gpu"),
+    }
+    for host in ("docs.python.org", "pypi.org", "api.github.com",
+                 "peps.python.org"):
+        try:
+            import httpx
+            r = httpx.get(f"https://{host}/", timeout=8.0, follow_redirects=True)
+            out["internet"][host] = r.status_code
+        except Exception as exc:  # noqa: BLE001
+            out["internet"][host] = f"unreachable: {type(exc).__name__}"
+    return out
 
 
 def main() -> int:
     sys.path.insert(0, os.environ.get("DATAFACTORY_SRC", "."))
     from datafactory.agent.orchestrator import Orchestrator
-    from datafactory.config import Config, parse_size
+    from datafactory.config import load_config
     from datafactory.discovery.health import provider_health
-    from datafactory.report.artifacts import write_artifacts
+    from datafactory.report.artifacts import release_gate, write_artifacts
     from datafactory.report.inspect import inspect_export
+    from datafactory.report.splits_audit import splits_audit
 
     WORK.mkdir(parents=True, exist_ok=True)
     TMP.mkdir(parents=True, exist_ok=True)
-    cfg = Config()
-    cfg.workdir = str(WORK / "run")
-    cfg.cache_dir = str(TMP / "cache")
-    cfg.target_size = "20 MB"
-    cfg.quality_profile = "strict"
-    cfg.planner_mode = "auto"          # local NLU unless ai.enabled is set
-    cfg.export.formats = ["jsonl"]
+    cfg = load_config(str(CONFIG) if CONFIG.is_file() else None,
+                      {"workdir": str(WORK / "run")})
+    # the YAML may name a scratch cache dir; keep the real config object as the
+    # source of truth and only override what genuinely exists
+    cache_dir = getattr(cfg, "cache_dir", None) or \
+        str(getattr(getattr(cfg, "collect", None), "cache_dir", "") or "")
+    if not cache_dir:
+        cfg.collect.cache_dir = str(TMP / "cache")
+    print("== effective configuration ==")
+    print(json.dumps({k: v for k, v in sorted(vars(cfg).items())
+                      if not k.startswith("_") and k != "crawl"},
+                     indent=1, default=str)[:1800])
+    print("config file loaded:", CONFIG.is_file(), CONFIG)
+    print("quality_profile:", cfg.quality_profile,
+          "| target_size:", cfg.target_size,
+          "| planner_mode:", cfg.planner_mode,
+          "| cache_dir:", cfg.collect.cache_dir)
 
-    # ---- 1. the parsed plan, BEFORE any collection -------------------------
+    pf = preflight()
+    (WORK / "preflight.json").write_text(json.dumps(pf, indent=1,
+                                                    default=str))
+    print("== preflight ==")
+    print(json.dumps({k: pf[k] for k in ("python", "datafactory_version",
+                                         "internet", "gpu")}, indent=1,
+                     default=str))
+
+    instruction = getattr(cfg, "instruction", "") \
+        or "I want Python data beginner to advanced."
     from datafactory.agent.nlu.planner import build_plan_auto
-    plan, outcome = asyncio.run(build_plan_auto(INSTRUCTION, cfg))
-    print("== 1. parsed NLU plan ==")
-    print(json.dumps({"mode": outcome.mode, "provider": outcome.provider,
-                      "topic": plan.topic, "language": plan.language,
-                      "difficulty": plan.difficulty_levels,
-                      "subtopics": plan.subtopics[:14],
-                      "llm_used": plan.planner_meta.get("llm_used"),
-                      "layers": plan.planner_meta.get("layers_used"),
-                      "models": plan.planner_meta.get("models_used"),
-                      "assumptions": plan.planner_meta.get("assumptions"),
-                      "ambiguities": plan.planner_meta.get("ambiguities")},
-                     indent=1))
-    (WORK / "nlu_plan.json").write_text(
-        json.dumps(plan.to_dict(), indent=1, default=str), encoding="utf-8")
+    plan, outcome = asyncio.run(build_plan_auto(instruction, cfg))
+    print("== parsed NLU plan (before collection) ==")
+    print(json.dumps({
+        "mode": outcome.mode, "llm_used": plan.planner_meta.get("llm_used"),
+        "layers": plan.planner_meta.get("layers_used"),
+        "models": plan.planner_meta.get("models_used"),
+        "topic": plan.topic, "language": plan.language,
+        "difficulty": plan.difficulty_levels,
+        "subtopics": plan.subtopics[:14],
+        "assumptions": plan.planner_meta.get("assumptions"),
+        "ambiguities": plan.planner_meta.get("ambiguities")}, indent=1))
+    (WORK / "nlu_plan.json").write_text(json.dumps(plan.to_dict(), indent=1,
+                                                   default=str))
 
-    # ---- 2. sources + license eligibility ---------------------------------
     from datafactory.discovery.source_registry import (license_eligibility,
                                                       sources_for)
-    print("== 2. allowlisted sources ==")
-    elig = [license_eligibility(s) for s in sources_for(
-        scopes=["python_language", "python_stdlib"], language="python",
-        explicit_projects=[])]
-    print(json.dumps(elig, indent=1))
-    (WORK / "source_eligibility.json").write_text(
-        json.dumps(elig, indent=1), encoding="utf-8")
+    elig = [license_eligibility(s) for s in
+            sources_for(scopes=["python_language", "python_stdlib"],
+                        language="python")]
+    (WORK / "source_eligibility.json").write_text(json.dumps(elig, indent=1))
+    print("== sources + license eligibility ==")
+    for row in elig:
+        print(f"  {row['source_id']:32s} eligible={row['eligible']} "
+              f"{row.get('license', '')}")
 
-    # ---- run, while sampling real usage ----------------------------------
-    print("== 3-7. collecting ==")
     stop, samples = [False], []
     import threading
-    sampler = threading.Thread(target=_sample_usage, args=(stop, samples),
-                               daemon=True)
-    sampler.start()
+    th = threading.Thread(target=monitor, args=(stop, samples), daemon=True)
+    th.start()
     started = time.time()
-    orch = Orchestrator(cfg, INSTRUCTION)
+    orch = Orchestrator(cfg, instruction)
     try:
         result = asyncio.run(orch.run())
     finally:
         asyncio.run(orch.close())
         stop[0] = True
-        sampler.join(timeout=3)
+        th.join(timeout=3)
     wall = time.time() - started
 
     export_dir = Path(result.get("export_dir") or (cfg.workdir + "/export"))
-    dataset_dirs = sorted(p for p in export_dir.iterdir()
-                          if p.is_dir() and (p / "manifest.json").is_file()) \
+    dirs = sorted(p for p in export_dir.iterdir()
+                  if p.is_dir() and (p / "manifest.json").is_file()) \
         if export_dir.is_dir() else []
-    target = dataset_dirs[-1] if dataset_dirs else export_dir
+    target = dirs[-1] if dirs else export_dir
 
-    # ---- 4. provider health, incl. why anything returned zero -------------
     health = provider_health(plan.providers,
                              getattr(orch, "_provider_results", {}),
                              enabled_providers=[p.name for p in plan.providers])
-    (target / "provider_health.json").write_text(
-        json.dumps(health, indent=1), encoding="utf-8")
-
-    # ---- hardware + throughput + audit artifacts --------------------------
-    hw = _capture_hardware()
-    hw["wall_seconds"] = round(wall, 2)
-    hw["samples"] = samples[-200:]
-    counts = result.get("counters") or {}
-    hw["throughput"] = {
-        "records_exported": result.get("records_exported", 0),
-        "records_per_second": round(result.get("records_exported", 0)
-                                    / max(0.001, wall), 3),
-        "discovered": counts.get("discovered"),
-        "denominator_note": "per-core CPU is reported against detected quota "
-                            "cores; RAM is a limit, not a target",
-    }
     written = write_artifacts(target, provider_health=health, plan=plan)
-    (target / "hardware_report.json").write_text(
-        json.dumps(hw, indent=1, default=str), encoding="utf-8")
-    written["hardware_report.json"] = str(target / "hardware_report.json")
+    hw = json.loads((target / "hardware_report.json")
+                    .read_text(encoding="utf-8")) \
+        if (target / "hardware_report.json").is_file() else {}
+    hw.update({"wall_seconds": round(wall, 2),
+               "records_exported": result.get("records_exported", 0),
+               "records_per_second": round(result.get("records_exported", 0)
+                                           / max(0.001, wall), 3),
+               "samples": samples[-300:],
+               "denominator": "cores_busy_avg is CPU-seconds / wall-seconds; "
+                              "the core denominator is the detected quota"})
+    (target / "hardware_report.json").write_text(json.dumps(hw, indent=1,
+                                                            default=str))
 
-    # ---- 8. reconciliation ------------------------------------------------
     insp = inspect_export(target)
     (target / "inspect.json").write_text(json.dumps(insp, indent=1,
-                                                   default=str),
-                                        encoding="utf-8")
+                                                    default=str))
+    audit = splits_audit(target) or {}
+    gate = release_gate(target)
     summary = {
-        "instruction": INSTRUCTION,
-        "planner_mode": outcome.mode,
+        "instruction": instruction, "planner_mode": outcome.mode,
         "llm_used": plan.planner_meta.get("llm_used"),
         "records_exported": result.get("records_exported"),
-        "export_dir": str(target),
-        "artifacts": written,
+        "export_dir": str(target), "artifacts": written,
+        "target_size": cfg.target_size,
+        "export_bytes": insp.get("export_bytes"),
         "inspect_verdicts": insp.get("verdicts"),
         "inspect_providers": insp.get("providers"),
         "inspect_licenses": insp.get("licenses"),
         "ledger_ok": insp.get("ledger_ok"),
         "provenance_ok": insp.get("provenance_ok"),
-        "export_bytes": insp.get("export_bytes"),
+        "split_leakage": {k: audit.get(k) for k in
+                          ("leak_free", "groups", "leaked_group_count")},
+        "release_gate": gate,
         "wall_seconds": round(wall, 2),
+        "peak_rss_mb": hw.get("peak_rss_mb"),
         "provider_status": health["by_status"],
-        "hardware": {k: hw.get(k) for k in ("cpu_quota_cores", "affinity_cores",
-                                           "ram_limit_mb", "ram_budget_mb",
-                                           "peak_rss_mb_self", "gpu")},
+        "non_contributing": health["non_contributing"],
+        "kaggle_live_run": "this run",
     }
-    (WORK / "acceptance_summary.json").write_text(
-        json.dumps(summary, indent=1, default=str), encoding="utf-8")
-    print("== 8. summary ==")
+    (WORK / "acceptance_summary.json").write_text(json.dumps(summary, indent=1,
+                                                             default=str))
+    print("== acceptance summary ==")
     print(json.dumps(summary, indent=1, default=str))
-    return 0
+    return 0 if all(gate.values()) else 1
 
 
 if __name__ == "__main__":

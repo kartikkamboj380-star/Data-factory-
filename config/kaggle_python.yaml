@@ -1,15 +1,15 @@
 # Reproducible config for the Python beginner->advanced acceptance run.
-instruction: "I want Python data beginner to advanced."
+# The request itself is passed to kaggle/python_acceptance.py (defaults to
+# "I want Python data beginner to advanced."); Config has no instruction key.
 dataset_name: python-beginner-advanced
-topic: ""
 target_size: 20 MB
 quality_profile: strict
-planner_mode: auto      # local layered NLU; AI only if ai.enabled
+planner_mode: auto      # local layered NLU; an LLM is used only if ai.enabled
 workdir: /kaggle/working/run
-cache_dir: /tmp/datafactory/cache
 workers: auto
-batch_size: auto
-memory_budget: 15GB
+collect:
+  cache_dir: /tmp/datafactory/cache
+  batch_size: 200
 network:
   respect_robots: true
   per_host_rps: 1
@@ -20,6 +20,3 @@ export:
   formats: [jsonl]
   include_unknown_license: false
   include_unverified: false
-curriculum:
-  topic: python
-  require_substantive_evidence: true

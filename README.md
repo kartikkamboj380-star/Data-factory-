@@ -1,6 +1,6 @@
 # DATA FACTORY
 
-![Data Factory pipeline banner](assets/data-factory-banner.png)
+![DATA FACTORY — dataset pipeline: sources, NLP understanding, quality filtering, clean data plus provenance](assets/readme-hero.png)
 
 *A dataset builder that understands a plain-language request, collects real
 material from permitted sources, and ships a clean dataset with the provenance
@@ -29,6 +29,11 @@ correct, and nothing is padded to hit a quota.
 ---
 
 ## How it works
+
+![DATA FACTORY pipeline: request, local NLU, plan, discovery, collection, extraction, cleaning, verification, export, quarantine](assets/data-factory-workflow.svg)
+
+![Clean data rows and provenance rows kept in separate files joined by record id](assets/data-provenance-separation.svg)
+
 
 ```mermaid
 flowchart LR

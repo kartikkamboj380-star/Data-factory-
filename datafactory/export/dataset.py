@@ -169,7 +169,8 @@ def export_dataset(records: Callable[[], Iterable[Record]],
                    split_seed: int = 0,
                    split_writer: SplitWriter | None = None,
                    source_writer: SourceJsonlWriter | None = None,
-                   split_ids: dict[str, list[str]] | None = None
+                   split_ids: dict[str, list[str]] | None = None,
+                   group_map: dict[str, str] | None = None
                    ) -> ExportOutcome:
     """Write the accepted records of ``records()`` through ``writers``.
 
@@ -209,6 +210,9 @@ def export_dataset(records: Callable[[], Iterable[Record]],
             split_writer.write(split, view)
         if split_ids is not None:
             split_ids.setdefault(split, []).append(rec.id)
+        if group_map is not None:
+            # persisted so a report can prove no group straddles splits
+            group_map[rec.id] = group_key(rec)
         outcome.exported += 1
         outcome.splits[split] += 1
         outcome.providers[rec.source_provider or "unknown"] += 1

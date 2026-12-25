@@ -113,6 +113,7 @@ class Orchestrator:
         self._budget_hit = False
         self._provider_results: dict[str, str] = {}
         self._split_ids: dict[str, list[str]] = {}
+        self._split_groups: dict[str, str] = {}
         self.metrics = Metrics()
         self.run_id = uuid.uuid4().hex[:12]
         self.engine_version = _ENGINE_VERSION
@@ -938,7 +939,8 @@ class Orchestrator:
             admit=_admit, budget=budget, adapter=adapter,
             split_ratios=cfg.export.split_ratios,
             split_seed=cfg.export.split_seed, split_writer=hf_splits,
-            source_writer=source_writer, split_ids=self._split_ids)
+            source_writer=source_writer, split_ids=self._split_ids,
+            group_map=self._split_groups)
         export_files: dict[str, list] = {}
         for fmt, w in zip(formats, writers):
             export_files[fmt] = await asyncio.to_thread(w.close)
@@ -1172,12 +1174,26 @@ class Orchestrator:
         """
 
         counts = {s: len(ids) for s, ids in self._split_ids.items()}
+        # per-record group keys let `splits_audit` prove leak-freedom from the
+        # published files rather than from a promise about the splitter
+        rows = [{"id": rid, "split": split,
+                 "group_key": self._split_groups.get(rid, rid)}
+                for split, ids in self._split_ids.items() for rid in ids]
+        from ..export.splits import split_leakage
+        leak = split_leakage(rows)
         atomic_write_json(staging / "splits.json", {
             "ratios": self.cfg.export.split_ratios,
             "seed": self.cfg.export.split_seed,
-            "grouping": "by source project (related records stay together)",
+            "grouping": ("curated=per document; named source=project; "
+                         "otherwise registrable domain"),
             "counts": counts or {"train": outcome.exported},
             "record_ids": {s: ids for s, ids in self._split_ids.items()},
+            "records": rows,
+            "leakage": {"leak_free": leak["leak_free"],
+                        "groups": leak["groups"],
+                        "leaked_group_count": leak["leaked_group_count"],
+                        "leaked_groups": dict(
+                            list(leak["leaked_groups"].items())[:20])},
         })
         atomic_write_text(staging / "README.md", _dataset_card(
             self.plan, outcome, counts, provenance))
